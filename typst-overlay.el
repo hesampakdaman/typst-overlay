@@ -322,11 +322,17 @@ is, as in `n => [$d_#n$]' or `#for i in xs [$i$]': its variables only
 have values when the function is called, so it cannot be rendered on
 its own.  Those are the `binder' captures, see `typst-overlay--query-nodes'.
 
+Math nested in other math, as in `$ x #[where $y$] $', is excluded:
+it is drawn as part of the outermost equation.
+
 Math nodes that appear after a parse error in the document are excluded."
   (let ((binders (mapcar (lambda (cap)
                            (cons (treesit-node-start (cdr cap))
                                  (treesit-node-end (cdr cap))))
                          (seq-filter (lambda (cap) (eq (car cap) 'binder)) captures)))
+        ;; End of the last outermost math.  Captures are in document
+        ;; order, so math that starts before it is nested in that math.
+        (outer-end 0)
         result)
     (dolist (cap (seq-filter (lambda (cap) (eq (car cap) 'math)) captures))
       (let* ((node (cdr cap))
@@ -334,7 +340,9 @@ Math nodes that appear after a parse error in the document are excluded."
              (parent (treesit-node-parent node))
              (include nil)
              (done nil))
-        (when (or (null first-error) (< node-beg first-error))
+        (when (and (>= node-beg outer-end)
+                   (setq outer-end (treesit-node-end node))
+                   (or (null first-error) (< node-beg first-error)))
           ;; Walk up to decide whether this math node lives in `content`
           ;; (include) or inside `code` (exclude).
           (while (and parent (not done))
