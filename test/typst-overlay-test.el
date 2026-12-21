@@ -1270,6 +1270,89 @@ no preview."
           (insert "x")
           (should-not timers))))))
 
+;; Each case is (NAME STEPS BASE CLONE).  STEPS are applied to a rendered
+;; buffer with the text "$a$ and $b$", then the pending idle refreshes
+;; and every compile run.  A step is `clone' (an indirect clone is
+;; made), `kill' (the clone is killed) or (BUFFER . ACTION), with BUFFER
+;; `base' or `clone' and ACTION (FROM TO), to replace FROM, or `off', to
+;; turn the mode off.  BASE and CLONE are what the two buffers then show,
+;; as in `typst-overlay-test--edit-cases'.
+
+(defconst typst-overlay-test--shared-text-cases
+  '(("edited in the clone"
+     (clone (clone "$a$" "$c$") (clone "$b$" "$b$ $d$"))
+     ("$c$" "$b$" "$d$") ("$c$" "$b$" "$d$"))
+    ("edited in the original"
+     (clone (base "$a$" "$c$") (base "$b$" "$b$ $d$"))
+     ("$c$" "$b$" "$d$") ("$c$" "$b$" "$d$"))
+    ("deleted in the clone"
+     (clone (clone "$a$ and " "")) ("$b$") ("$b$"))
+    ("cloned while a refresh is pending, then edited"
+     ((base "$a$" "$c$") clone (base "$b$" "$d$")) ("$c$" "$d$") ("$c$" "$d$"))
+    ("clone killed before the refresh"
+     (clone (clone "$a$" "$c$") kill) ("$c$" "$b$") nil)
+    ("original edited after the clone is killed"
+     (clone kill (base "$a$" "$c$")) ("$c$" "$b$") nil)
+    ("mode off in the clone: nothing shown there"
+     (clone (clone . off) (base "$a$" "$c$")) ("$c$" "$b$") nil)
+    ("mode turned off in the clone before the refresh"
+     (clone (clone "$a$" "$c$") (clone . off)) ("$c$" "$b$") nil)
+    ("mode off in the original: nothing shown there"
+     (clone (base . off) (clone "$a$" "$c$")) nil ("$c$" "$b$")))
+  "Cases of buffers sharing their text: (NAME STEPS BASE CLONE).")
+
+(ert-deftest typst-overlay-test-shared-text ()
+  "An edit refreshes every buffer that shares the text and has the mode on."
+  (skip-unless (treesit-language-available-p 'typst))
+  (dolist (case typst-overlay-test--shared-text-cases)
+    (pcase-let ((`(,name ,steps ,expected-base ,expected-clone) case)
+                (run-with-idle-timer (symbol-function 'run-with-idle-timer))
+                (cancel-timer (symbol-function 'cancel-timer))
+                (timers nil)
+                (clone nil))
+      (cl-letf (((symbol-function 'run-with-idle-timer)
+                 (lambda (secs repeat fn &rest args)
+                   ;; Others, such as ElDoc, use idle timers too.
+                   (if (not (eq fn #'typst-overlay--idle-refresh))
+                       (apply run-with-idle-timer secs repeat fn args)
+                     (let ((timer (timer-create)))
+                       (push (cons timer (lambda () (apply fn args))) timers)
+                       timer))))
+                ((symbol-function 'cancel-timer)
+                 (lambda (timer)
+                   (setq timers (assq-delete-all timer timers))
+                   (funcall cancel-timer timer))))
+        (typst-overlay-test--with-batches "$a$ and $b$" #'ignore
+          (run-compiles)
+          (unwind-protect
+              (progn
+                (dolist (step steps)
+                  (pcase step
+                    ('clone
+                     (setq clone (make-indirect-buffer
+                                  (current-buffer)
+                                  (generate-new-buffer-name " *clone*") 'clone)))
+                    ('kill (kill-buffer clone))
+                    (`(,buffer . ,action)
+                     (with-current-buffer (if (eq buffer 'clone) clone (current-buffer))
+                       (pcase action
+                         ('off (typst-overlay-mode -1))
+                         (`(,from ,to)
+                          (goto-char (point-min))
+                          (search-forward from)
+                          (replace-match to t t)))))))
+                (while timers
+                  (funcall (cdr (pop timers))))
+                (run-compiles)
+                (should (equal (list name expected-base expected-clone)
+                               (list name
+                                     (typst-overlay-test--shown)
+                                     (when (buffer-live-p clone)
+                                       (with-current-buffer clone
+                                         (typst-overlay-test--shown)))))))
+            (when (buffer-live-p clone)
+              (kill-buffer clone))))))))
+
 (ert-deftest typst-overlay-test-flymake ()
   "Failed equations are reported to Flymake, and still marked as failed."
   (skip-unless (treesit-language-available-p 'typst))
