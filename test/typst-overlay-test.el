@@ -557,8 +557,12 @@ MESSAGE is the error it reports there."
 (defvar typst-overlay-test--typst-version "typst 0.15.1 (test)"
   "What the fake typst of `typst-overlay-test--with-batches' says it is.")
 
+(defvar typst-overlay-test--setup #'typst-overlay-test--setup-org
+  "Function preparing the buffer of `typst-overlay-test--with-batches'.")
+
 (defmacro typst-overlay-test--with-batches (text behavior &rest body)
-  "Enable the mode on an org file with TEXT, compiling with a fake typst.
+  "Enable the mode on a file with TEXT, compiling with a fake typst.
+It is an org file, unless `typst-overlay-test--setup' says otherwise.
 BEHAVIOR is called with each batch source and returns nil to succeed
 or typst's error output to fail.  Each SVG written names the equation
 it was rendered from.  Within BODY, `run-compiles' runs pending
@@ -596,7 +600,7 @@ and `compiled' the equations compiled, in order."
            (with-temp-buffer
              (setq buffer-file-name (expand-file-name "test.org" dir))
              (insert ,text)
-             (org-mode)
+             (funcall typst-overlay-test--setup)
              (cl-flet ((run-compiles (&optional newest-first)
                          (when newest-first
                            (setq pending (reverse pending)))
@@ -949,10 +953,9 @@ See `typst-overlay-test--edit-cases'."
                             (overlays-in (point-min) (point-max)))
                 (lambda (a b) (< (overlay-start a) (overlay-start b))))))
 
-(ert-deftest typst-overlay-test-edits ()
-  "After edits, only what changed is compiled and each equation shows its image."
-  (skip-unless (treesit-language-available-p 'typst))
-  (dolist (case typst-overlay-test--edit-cases)
+(defun typst-overlay-test--run-edit-cases (cases)
+  "Check every edit case in CASES."
+  (dolist (case cases)
     (pcase-let ((`(,name ,text ,steps ,expected-compiled ,expected-shown) case)
                 (typst-overlay-test--typst-version typst-overlay-test--typst-version))
       (typst-overlay-test--with-batches text
@@ -999,6 +1002,11 @@ See `typst-overlay-test--edit-cases'."
                                       (typst-overlay-test--overlay-list
                                        'typst-overlay-error)))))
           (should (equal (list name (seq-uniq starts)) (list name starts))))))))
+
+(ert-deftest typst-overlay-test-edits ()
+  "After edits, only what changed is compiled and each equation shows its image."
+  (skip-unless (treesit-language-available-p 'typst))
+  (typst-overlay-test--run-edit-cases typst-overlay-test--edit-cases))
 
 (ert-deftest typst-overlay-test-moved-overlays-kept ()
   "Equations moved by typing before them keep their overlays."
@@ -1056,6 +1064,121 @@ See `typst-overlay-test--edit-cases'."
                                          (seq-position before overlay #'eq))
                                        (typst-overlay-test--overlay-list
                                         'typst-overlay))))))))))
+
+;;; Unfinished text
+
+;; An equation without its closing $ yet takes the opening $ of the next
+;; one, so the text between the equations after it reads as math, and
+;; they do not.  In Typst buffers, other unfinished text, such as a call
+;; without its closing parenthesis, hides equations from the grammar too.
+
+;; Each case is (NAME TEXT TYPED).  TYPED is typed at the @ in TEXT,
+;; with a refresh after every key, as when typing pauses there.  The
+;; equations of TEXT must keep their overlays all along, and nothing
+;; else be shown but what is typed.
+
+(defconst typst-overlay-test--typing-cases
+  '(("in a paragraph" "In $a$ @ then $b$ and $c$.\n\nLater $d$." "$norm(x)^2$")
+    ("in a list" "- In $a$.\n- @\n- Then $b$ and $c$.\n\nLater $d$." "$\"if\" x$")
+    ("between paragraphs"
+     "In $a$.\n\n@\n\nThen $b$ and $c$.\n\nLater $d$." "$ sum_(i=1)^n x_i $")
+    ("before the others" "@ then $b$ and $c$." "$x_1$ or $y$")
+    ("after the others" "In $a$ and $b$ @" "$x_1$ or $y$"))
+  "Typing cases for both kinds of buffer: (NAME TEXT TYPED).")
+
+(defconst typst-overlay-test--typst-typing-cases
+  '(("equation under a heading"
+     "= A\n\nIn $a$.\n\n@\n\nThen $b$.\n\n= B\n\nLater $c$." "The $norm(x)^2$ is")
+    ("equation in a block"
+     "In $a$.\n\n#block[\n  So $b$.\n\n  @\n\n  Then $c$.\n]\n\nLater $d$." "$norm(x)$")
+    ("call" "= A\n\nIn $a$.\n\n@\n\nThen $b$.\n\n= B\n\nLater $c$."
+     "#f([A], b: [B])")
+    ("strong text" "= A\n\nIn $a$.\n\n@\n\nThen $b$.\n\n= B\n\nLater $c$."
+     "Some *bold* text")
+    ("emphasized text" "= A\n\nIn $a$.\n\n@\n\nThen $b$.\n\n= B\n\nLater $c$."
+     "An _emph_ word")
+    ("raw text" "In $a$.\n\n@\n\nThen $b$, `raw` and $c$." "Some `code` here"))
+  "Typing cases for Typst buffers: (NAME TEXT TYPED).")
+
+(defun typst-overlay-test--run-typing-cases (setup cases)
+  "Check every typing case in CASES, preparing each buffer with SETUP.
+A failure shows what had been typed when other equations changed."
+  (let ((typst-overlay-test--setup setup))
+    (pcase-dolist (`(,name ,text ,typed) cases)
+      (typst-overlay-test--with-batches (string-replace "@" "" text) #'ignore
+        (run-compiles)
+        (let ((beg (1+ (string-search "@" text)))
+              (before (typst-overlay-test--overlay-list 'typst-overlay))
+              changed)
+          (dotimes (i (length typed))
+            (goto-char (+ beg i))
+            (insert (aref typed i))
+            (typst-overlay-refresh)
+            (run-compiles)
+            (let ((shown (typst-overlay-test--overlay-list 'typst-overlay)))
+              (unless (and (null (seq-difference before shown #'eq))
+                           (seq-every-p (lambda (overlay)
+                                          (<= beg (overlay-start overlay)
+                                              (overlay-end overlay) (+ beg i 1)))
+                                        (seq-difference shown before #'eq)))
+                (push (substring typed 0 (1+ i)) changed))))
+          (should (equal (list name nil) (list name (nreverse changed)))))))))
+
+(ert-deftest typst-overlay-test-org-typing ()
+  "In org buffers, typing an equation leaves the others alone."
+  (skip-unless (treesit-language-available-p 'typst))
+  (typst-overlay-test--run-typing-cases #'typst-overlay-test--setup-org
+                                        typst-overlay-test--typing-cases))
+
+(ert-deftest typst-overlay-test-typst-typing ()
+  "In Typst buffers, typing leaves the equations around it alone."
+  (skip-unless (treesit-language-available-p 'typst))
+  (typst-overlay-test--run-typing-cases #'typst-overlay-test--setup-typst
+                                        typst-overlay-test--typing-cases)
+  (typst-overlay-test--run-typing-cases #'typst-overlay-test--setup-typst
+                                        typst-overlay-test--typst-typing-cases))
+
+;; Edit cases, as in `typst-overlay-test--edit-cases'.
+
+(defconst typst-overlay-test--unfinished-cases
+  '(("finished: only it is compiled"
+     "$a$ X and $b$" ((replace "X" "$x") refresh run (replace "$x" "$x$"))
+     ("$x$") ("$a$" "$x$" "$b$"))
+    ("a failure after it: kept, not retried"
+     "$a$ X and $BAD$" ((replace "X" "$x")) () ("$a$" "$BAD$ failed"))
+    ("one after it compiling: shown when it is done"
+     "$a$ X and $b$" ((replace "$b$" "$c$") refresh (replace "X" "$x"))
+     ("$c$") ("$a$" "$c$"))
+    ("one after it edited: compiled once it is finished"
+     "$a$ X and $b$ or $c$" ((replace "X" "$x") refresh run (replace "$b$" "$d$")
+                             (replace "$x" "$x$"))
+     ("$x$" "$d$") ("$a$" "$x$" "$d$" "$c$"))
+    ("one after it deleted: gone"
+     "$a$ X and $b$ or $c$" ((replace "X" "$x") refresh run (replace "$b$" ""))
+     () ("$a$" "$c$"))
+    ("the closing $ of one deleted: only it is gone"
+     "$a$ and $b$ or $c$" ((replace "$a$" "$a")) () ("$b$" "$c$"))
+    ("opened unfinished, then finished: nothing misread is left"
+     "$a$ and $x or $b$ so $c$" ((replace "$x" "$x$"))
+     ("$x$" "$b$" "$c$") ("$a$" "$x$" "$b$" "$c$")))
+  "Edit cases with unfinished text, for both kinds of buffer.")
+
+(defconst typst-overlay-test--typst-unfinished-cases
+  '(("unfinished definition: the others kept"
+     "$a$\n\nX\n\n$b$ and $c$" ((replace "X" "#let f(x) = $x"))
+     () ("$a$" "$b$" "$c$"))
+    ("unfinished in two places, one finished: nothing misread is left"
+     "$a$ and $x or $b$ so $c$.\n\n#f(" ((replace "$x" "$x$"))
+     ("$x$" "$b$" "$c$") ("$a$" "$x$" "$b$" "$c$")))
+  "Edit cases with unfinished text, for Typst buffers.")
+
+(ert-deftest typst-overlay-test-unfinished ()
+  "Equations keep what they show while text before them is unfinished."
+  (skip-unless (treesit-language-available-p 'typst))
+  (typst-overlay-test--run-edit-cases typst-overlay-test--unfinished-cases)
+  (let ((typst-overlay-test--setup #'typst-overlay-test--setup-typst))
+    (typst-overlay-test--run-edit-cases typst-overlay-test--unfinished-cases)
+    (typst-overlay-test--run-edit-cases typst-overlay-test--typst-unfinished-cases)))
 
 (ert-deftest typst-overlay-test-equation-face ()
   "Images are shown in their own face; hidden, the source keeps its own."
