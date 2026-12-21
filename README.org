@@ -66,7 +66,9 @@ Each equation is compiled with the =#let= and =#import= code before it, as Typst
 
 Definitions an equation does not use are left out, so editing one compiles only the equations that use it.
 
-Other blocks, such as =#+begin_src typst=, are left out, and so is other code in the export blocks, such as =#set= rules, which would change how every equation is drawn, and =#include=, which would draw the whole file into it. Org passes an export block through only to the exporter it names, so an exporter to Typst puts these definitions in the document, and other exporters leave them out.
+The =#set= rules for math functions written there, such as =#set math.mat(delim: "[")=, apply to the equations after them too, except those for =math.equation=, as its numbering would be drawn next to every display equation.
+
+Other blocks, such as =#+begin_src typst=, are left out, and so is other code in the export blocks, such as other =#set= rules and =#show= rules, which would change how every equation is drawn, and =#include=, which would draw the whole file into it. Org passes an export block through only to the exporter it names, so an exporter to Typst puts these definitions in the document, and other exporters leave them out.
 
 =C-c '= opens a block in =typst-mode=, the mode org expects for Typst. To edit it in =typst-ts-mode= instead, with its equations rendered by the hook above, and to highlight Typst src blocks with it:
 #+begin_src emacs-lisp

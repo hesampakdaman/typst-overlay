@@ -628,8 +628,8 @@ Search from point."
 Those are written between #+begin_export typst and #+end_export.
 Each block's contents are parsed with the Typst tree-sitter grammar,
 and their code nodes placed where they are in the buffer, so an
-equation gets the #let and #import code it needs of the blocks before
-it as its prelude, as in a Typst file."
+equation gets the #let, #import and #set math code it needs of the
+blocks before it as its prelude, as in a Typst file."
   (let ((case-fold-search t)
         code-nodes)
     (save-excursion
@@ -855,7 +855,8 @@ One contributes to the prelude if:
 - it appears before the math node in the buffer,
 - the math node is within its scope, if it has one, and
 - the math node uses the name it defines, directly or through other
-  code in the prelude, or its names are not known, as for #import.
+  code in the prelude, or it is not known to define a name, as
+  #import and #set.
 
 So editing a definition compiles only the equations using it.  A name
 counts as used wherever its text occurs, even in a longer name: in
@@ -881,12 +882,19 @@ The result is returned in document order."
     result))
 
 (defun typst-overlay--prelude-code-node-p (code-node)
-  "Return non-nil if CODE-NODE is a #let or #import.
+  "Return non-nil if CODE-NODE is a #let, #import or #set math rule.
 Not an #include, which defines no names but would draw its file into
 every equation, nor a call of a function whose name starts with one,
-such as #lettuce, which would draw its content."
-  (string-match-p "\\`[ \t\n]*#\\(?:let\\|import\\)\\(?:[^[:alnum:]_-]\\|\\'\\)"
-                  (typst-overlay-code-node-text code-node)))
+such as #lettuce, which would draw its content.
+
+The #set rules are those for functions in `math', such as
+#set math.mat(delim: \"[\"), except math.equation, whose numbering
+would be drawn next to every display equation."
+  (let ((text (typst-overlay-code-node-text code-node)))
+    (or (string-match-p "\\`[ \t\n]*#\\(?:let\\|import\\)\\(?:[^[:alnum:]_-]\\|\\'\\)"
+                        text)
+        (and (string-match "\\`[ \t\n]*#set[ \t\n]+math\\.\\([[:alnum:]_-]+\\)" text)
+             (not (equal (match-string 1 text) "equation"))))))
 
 (defun typst-overlay--make-snapshot (analysis)
   "Return a `typst-overlay-snapshot' built from ANALYSIS.
