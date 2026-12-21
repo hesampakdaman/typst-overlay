@@ -1204,6 +1204,33 @@ no preview."
     (run-compiles)
     (should (equal (typst-overlay-test--preview) '("beside" "$a$")))))
 
+;; "Text $a$$b$ end." starts $a$ at 6 and $b$ at 9, which ends at 12.
+(defconst typst-overlay-test--drawn-at-point-cases
+  '(("at the start" 6 "$a$")
+    ("on the closing $" 8 "$a$")
+    ("between the two: only the second" 9 "$b$")
+    ("right after the last" 12 nil))
+  "Cases of point while equations are drawn: (NAME POINT HIDDEN).")
+
+(ert-deftest typst-overlay-test-drawn-at-point ()
+  "An equation drawn with point inside it keeps showing its source."
+  (skip-unless (treesit-language-available-p 'typst))
+  (dolist (case typst-overlay-test--drawn-at-point-cases)
+    (pcase-let ((`(,name ,pos ,hidden) case))
+      (typst-overlay-test--with-batches "Text $a$$b$ end." #'ignore
+        (goto-char pos)
+        (run-compiles)
+        (should (equal (typst-overlay-test--shown) '("$a$" "$b$")))
+        (should (equal
+                 (list name (and hidden (list hidden)) (and hidden (list "beside" hidden)))
+                 (list name
+                       (mapcar (lambda (overlay)
+                                 (buffer-substring-no-properties
+                                  (overlay-start overlay) (overlay-end overlay)))
+                               (seq-remove (lambda (overlay) (overlay-get overlay 'display))
+                                           (typst-overlay-test--overlay-list 'typst-overlay)))
+                       (typst-overlay-test--preview))))))))
+
 (ert-deftest typst-overlay-test-idle-refresh ()
   "Edits refresh the overlays once Emacs is idle, unless turned off."
   (skip-unless (treesit-language-available-p 'typst))
