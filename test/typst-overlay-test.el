@@ -326,23 +326,31 @@ PRELUDE, if non-nil, is the code of its prelude."
     ("deleted the equation" (delete 6 13) nil))
   "Relocation cases: (NAME EDIT EXPECTED).")
 
+(defun typst-overlay-test--finish (beg text edit error)
+  "Finish compiling TEXT at BEG after EDIT, with ERROR or an image.
+Return its record.  EDIT is as in `typst-overlay-test--relocate-cases'."
+  (let* ((record (typst-overlay--make-record (typst-overlay-test--element beg text)))
+         (job (make-typst-overlay-job :element (typst-overlay-record-element record)
+                                      :records (list record))))
+    (pcase edit
+      (`(insert ,pos ,string) (goto-char pos) (insert string))
+      (`(delete ,beg ,end) (delete-region beg end)))
+    (typst-overlay--finish-job job (typst-overlay--make-artifact-cache) error)
+    record))
+
 (ert-deftest typst-overlay-test-relocate ()
   "A finished render is placed where its equation is now."
   (dolist (case typst-overlay-test--relocate-cases)
     (pcase-let ((`(,name ,edit ,expected) case))
       (with-temp-buffer
         (insert "Text $a + b$ end.")
-        (let* ((element (typst-overlay-test--element 6 "$a + b$"))
-               (markers (typst-overlay--element-markers element)))
-          (pcase edit
-            (`(insert ,pos ,string) (goto-char pos) (insert string))
-            (`(delete ,beg ,end) (delete-region beg end)))
-          (let ((current (typst-overlay--relocate-element element markers)))
-            (should (equal (list name expected)
-                           (list name
-                                 (and current
-                                      (cons (typst-overlay-element-beg current)
-                                            (typst-overlay-element-end current))))))))))))
+        (let ((overlay (typst-overlay-record-overlay
+                        (typst-overlay-test--finish 6 "$a + b$" edit "error"))))
+          (should (equal (list name expected)
+                         (list name
+                               (and (overlay-buffer overlay)
+                                    (cons (overlay-start overlay)
+                                          (overlay-end overlay)))))))))))
 
 ;;; Compile errors
 
@@ -367,52 +375,28 @@ PRELUDE, if non-nil, is the code of its prelude."
       (should (equal (list name expected)
                      (list name (typst-overlay--compile-error-summary output)))))))
 
-(defun typst-overlay-test--rendering-registry (element generation)
-  "Return a registry holding a rendering record for ELEMENT at GENERATION."
-  (let ((registry (typst-overlay--make-registry)))
-    (typst-overlay--put-record
-     registry element
-     (make-typst-overlay-record :element element :state 'rendering
-                                :generation generation))
-    registry))
-
 (ert-deftest typst-overlay-test-render-failure ()
   "A failed render underlines the equation, unless it is outdated."
   (with-temp-buffer
     (insert "Bad $ac$ end.")
-    (setq-local typst-overlay-mode t)
-    (let ((element (typst-overlay-test--element 5 "$ac$")))
-      ;; Current generation: marked failed and underlined.
-      (setq typst-overlay--registry (typst-overlay-test--rendering-registry element 1))
-      (typst-overlay--handle-render-failure
-       element element 1 "unknown variable: ac")
-      (let* ((record (typst-overlay--get-record typst-overlay--registry element))
-             (overlay (typst-overlay-record-overlay record)))
-        (should (eq (typst-overlay-record-state record) 'failed))
-        (should (equal (buffer-substring (overlay-start overlay) (overlay-end overlay))
-                       "$ac$"))
-        (should (eq (overlay-get overlay 'face) 'typst-overlay-error))
-        (should (equal (overlay-get overlay 'typst-overlay-error)
-                       "unknown variable: ac")))
-      ;; Text changed while compiling: failed, but nothing to underline.
-      (remove-overlays)
-      (setq typst-overlay--registry (typst-overlay-test--rendering-registry element 1))
-      (typst-overlay--handle-render-failure element nil 1 "x")
-      (should-not (typst-overlay-record-overlay
-                   (typst-overlay--get-record typst-overlay--registry element)))
-      ;; Outdated generation: left alone.
-      (setq typst-overlay--registry (typst-overlay-test--rendering-registry element 2))
-      (typst-overlay--handle-render-failure element element 1 "x")
-      (should (eq (typst-overlay-record-state
-                   (typst-overlay--get-record typst-overlay--registry element))
-                  'rendering)))))
+    (let* ((record (typst-overlay-test--finish 5 "$ac$" nil "unknown variable: ac"))
+           (overlay (typst-overlay-record-overlay record)))
+      (should (eq (typst-overlay-record-state record) 'failed))
+      (should (equal (buffer-substring (overlay-start overlay) (overlay-end overlay))
+                     "$ac$"))
+      (should (eq (overlay-get overlay 'face) 'typst-overlay-error))
+      (should (equal (overlay-get overlay 'typst-overlay-error)
+                     "unknown variable: ac")))
+    ;; Text changed while compiling: nothing to underline.
+    (remove-overlays)
+    (typst-overlay-test--finish 5 "$ac$" '(insert 6 "b") "x")
+    (should-not (typst-overlay-test--overlay-list 'typst-overlay-error))))
 
 (ert-deftest typst-overlay-test-eldoc ()
   "ElDoc shows the error of the failed equation at point."
   (with-temp-buffer
     (insert "Bad $ac$ end.")
-    (typst-overlay--place-error-overlay
-     (typst-overlay-test--element 5 "$ac$") "unknown variable: ac")
+    (typst-overlay-test--finish 5 "$ac$" nil "unknown variable: ac")
     (cl-flet ((doc ()
                 (let (result)
                   (typst-overlay--eldoc
@@ -836,8 +820,8 @@ refresh, so the equation is rendered once typst can start."
 ;; Each case is (NAME TEXT STEPS COMPILED SHOWN).  TEXT is rendered,
 ;; then STEPS are applied, followed by a refresh and running every
 ;; compile.  A step is (insert POS STRING), (replace FROM TO) for the
-;; first FROM, `refresh', `force' (`typst-overlay-refresh' with a prefix
-;; argument), `run', `run-newest-first' (compiles finish
+;; first FROM, `undo' (the last insert or replace is undone), `refresh',
+;; `force' (`typst-overlay-refresh' with a prefix argument), `run', `run-newest-first' (compiles finish
 ;; out of order), `delete-images' (the cache folder's SVGs are deleted),
 ;; `reopen' (the mode is turned off and on), `remode' (the major mode
 ;; is set again, then the mode turned on, as its hook would),
@@ -877,6 +861,9 @@ refresh, so the equation is rendered once typst can start."
      "$a$ and $b$" (remode) () ("$a$" "$b$"))
     ("edited in an indirect clone: overlays not doubled, image shared"
      "$a$ and $b$" ((clone-insert "New $c$. ")) ("$c$") ("$c$" "$a$" "$b$"))
+    ("edited in an indirect clone made while compiling: overlays not doubled"
+     "$a$ and $b$" ((replace "$b$" "$c$") refresh (clone-insert "New. "))
+     ("$c$" "$c$") ("$a$" "$c$"))
     ("images deleted from disk, then moved: overlays kept, nothing read"
      "$a$ and $b$" (delete-images (insert 1 "New. ")) () ("$a$" "$b$"))
     ("images deleted from disk, edited and restored: compiled again"
@@ -898,9 +885,34 @@ refresh, so the equation is rendered once typst can start."
     ("failed, edited and restored: retried"
      "$a$ and $BAD$" ((replace "$BAD$" "$BAX$") (replace "$BAX$" "$BAD$"))
      ("$BAD$") ("$a$" "$BAD$ failed"))
-    ("moved while compiling: compiled again"
+    ("moved while compiling: compiled once"
      "$a$ and $b$" ((replace "$b$" "$c$") refresh (insert 1 "New. "))
+     ("$c$") ("$a$" "$c$"))
+    ("moved at every refresh while compiling a failure: compiled once"
+     "$a$ and $b$" ((replace "$b$" "$BAD$") refresh (insert 1 "New. ") refresh
+                    (insert 1 "More. "))
+     ("$BAD$") ("$a$" "$BAD$ failed"))
+    ("edited and restored while compiling: compiled once"
+     "$a$ and $b$" ((replace "$b$" "$c$") refresh (replace "c" "cc") (replace "cc" "c"))
+     ("$c$") ("$a$" "$c$"))
+    ("deleted while compiling: nothing shown"
+     "$a$ and $b$" ((replace "$b$" "$c$") refresh (replace "$c$" ""))
+     ("$c$") ("$a$"))
+    ("deletion undone while compiling: compiled again and shown"
+     "$a$ and $b$" ((replace "$b$" "$c$") refresh (replace "$c$" "") undo)
      ("$c$" "$c$") ("$a$" "$c$"))
+    ("repeated, one inserted before them"
+     "$x$ and $x$" ((insert 1 "$x$ and ")) () ("$x$" "$x$" "$x$"))
+    ("repeated, one edited: others keep their image"
+     "$x$ and $x$ or $x$" ((replace "$x$ or" "$y$ or")) ("$y$") ("$x$" "$y$" "$x$"))
+    ("repeated failures, one deleted: the other not retried"
+     "$BAD$ and $BAD$" ((replace "$BAD$ and " "")) () ("$BAD$ failed"))
+    ("edit undone: image reused from the cache"
+     "$a$ and $b$" ((replace "$b$" "$c$") refresh run undo) ("$c$") ("$a$" "$b$"))
+    ("edit undone before a refresh: image reused"
+     "$a$ and $b$" ((replace "$b$" "$c$") undo) () ("$a$" "$b$"))
+    ("deletion undone: image reused from the cache"
+     "$a$ and $b$" ((replace "$a$ and " "") refresh undo) () ("$a$" "$b$"))
     ("edited while compiling, results out of order: outdated one dropped"
      "$a$ and $b$" ((replace "$b$" "$c$") refresh (replace "$c$" "$d$") refresh
                     run-newest-first)
@@ -946,13 +958,18 @@ See `typst-overlay-test--edit-cases'."
           (typst-overlay-test--error-at "BAD" "unknown variable: BAD")
         (run-compiles)
         (setq compiled nil)
+        (buffer-enable-undo)
         (dolist (step (append steps '(refresh run)))
+          (undo-boundary)
           (pcase step
             (`(insert ,pos ,string) (goto-char pos) (insert string))
             (`(replace ,from ,to)
              (goto-char (point-min))
              (search-forward from)
              (replace-match to t t))
+            ('undo (primitive-undo 1 (if (car buffer-undo-list)
+                                         buffer-undo-list
+                                       (cdr buffer-undo-list))))
             ('refresh (typst-overlay-refresh))
             ('force (typst-overlay-refresh t))
             ('run (run-compiles))
@@ -974,7 +991,13 @@ See `typst-overlay-test--edit-cases'."
                (kill-buffer clone)))
             (`(typst-version ,version) (setq typst-overlay-test--typst-version version))))
         (should (equal (list name expected-compiled expected-shown)
-                       (list name compiled (typst-overlay-test--shown))))))))
+                       (list name compiled (typst-overlay-test--shown))))
+        ;; Two on one equation could hide that another has none.
+        (let ((starts (mapcar #'overlay-start
+                              (append (typst-overlay-test--overlay-list 'typst-overlay)
+                                      (typst-overlay-test--overlay-list
+                                       'typst-overlay-error)))))
+          (should (equal (list name (seq-uniq starts)) (list name starts))))))))
 
 (ert-deftest typst-overlay-test-moved-overlays-kept ()
   "Equations moved by typing before them keep their overlays."
@@ -997,6 +1020,41 @@ See `typst-overlay-test--edit-cases'."
         (should (= reads 1))
         (should (equal (typst-overlay-test--shown) '("$a$" "$bb$" "$c$")))
         (should (= (length (seq-intersection before (overlays))) 2))))))
+
+;; Each case is (NAME EDIT KEPT): EDIT is (insert POS STRING) or
+;; (delete BEG END), applied to "$x$ $x$ $x$".  KEPT says for each $x$
+;; then in the buffer which overlay shows it: the index of the one it
+;; had before, or nil for a new one.
+
+(defconst typst-overlay-test--repeated-cases
+  '(("nothing changed" nil (0 1 2))
+    ("typed above" (insert 1 "New. ") (0 1 2))
+    ("first deleted" (delete 1 5) (1 2))
+    ("second deleted" (delete 5 9) (0 2))
+    ("second edited" (insert 6 "y") (0 nil 2))
+    ("another before them" (insert 1 "$x$ ") (nil 0 1 2))
+    ("another between them" (insert 5 "$x$ ") (0 nil 1 2)))
+  "Repeated equation cases: (NAME EDIT KEPT).")
+
+(ert-deftest typst-overlay-test-repeated-overlays-kept ()
+  "Repeated equations each keep their own overlay, rather than swap them."
+  (skip-unless (treesit-language-available-p 'typst))
+  (dolist (case typst-overlay-test--repeated-cases)
+    (pcase-let ((`(,name ,edit ,expected) case))
+      (typst-overlay-test--with-batches "$x$ $x$ $x$" #'ignore
+        (run-compiles)
+        (let ((before (typst-overlay-test--overlay-list 'typst-overlay)))
+          (pcase edit
+            (`(insert ,pos ,string) (goto-char pos) (insert string))
+            (`(delete ,beg ,end) (delete-region beg end)))
+          (typst-overlay-refresh)
+          (run-compiles)
+          (should (equal (list name expected)
+                         (list name
+                               (mapcar (lambda (overlay)
+                                         (seq-position before overlay #'eq))
+                                       (typst-overlay-test--overlay-list
+                                        'typst-overlay))))))))))
 
 (ert-deftest typst-overlay-test-equation-face ()
   "Images are shown in their own face; hidden, the source keeps its own."
@@ -1096,6 +1154,26 @@ no preview."
       (typst-overlay-mode -1)
       (should-not (typst-overlay-test--preview))
       (typst-overlay-mode 1))))
+
+(ert-deftest typst-overlay-test-compiling-ignored ()
+  "While an equation compiles, its overlay is invisible to everything else."
+  (skip-unless (treesit-language-available-p 'typst))
+  (typst-overlay-test--with-batches "Text $a$ end." #'ignore
+    (goto-char 7)
+    (should (= (length (overlays-at (point))) 1))
+    (let ((properties (overlay-properties (car (overlays-at (point))))))
+      (typst-overlay--post-command-update)
+      (should-not typst-overlay--active-overlay)
+      (should-not (typst-overlay-test--preview))
+      (typst-overlay--resize-images)
+      (typst-overlay--eldoc (lambda (&rest _) (ert-fail "Documented")))
+      (should-not (typst-overlay--error-overlays))
+      (dolist (property '(display face help-echo))
+        (should-not (plist-get properties property)))
+      (should (equal (overlay-properties (car (overlays-at (point)))) properties)))
+    ;; Point has been in it since before it was shown.
+    (run-compiles)
+    (should (equal (typst-overlay-test--preview) '("beside" "$a$")))))
 
 (ert-deftest typst-overlay-test-idle-refresh ()
   "Edits refresh the overlays once Emacs is idle, unless turned off."
@@ -1248,8 +1326,7 @@ This holds whether Eglot starts before or after the mode."
                    (list (typst-overlay--cache-dir-name (file-name-as-directory dir))
                          (concat (typst-overlay-element-cache-key
                                   (typst-overlay-record-element
-                                   (car (hash-table-values (typst-overlay-registry-records
-                                                            typst-overlay--registry)))))
+                                   (car typst-overlay--records)))
                                  ".svg"))))
     ;; Buffers without a file, such as org-capture's, by their folder.
     (let ((default-directory (file-name-as-directory (expand-file-name "tmp" dir))))

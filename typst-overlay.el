@@ -215,9 +215,10 @@ point enters them."
 (defconst typst-overlay--grammar-url "https://github.com/uben0/tree-sitter-typst"
   "Source of the Typst tree-sitter grammar.")
 
-(defvar-local typst-overlay--snapshot nil)
 (defvar-local typst-overlay--active-overlay nil)
-(defvar-local typst-overlay--registry nil)
+(defvar-local typst-overlay--records nil
+  "The `typst-overlay-record' of every equation, in buffer order.
+As of the last refresh.")
 (defvar-local typst-overlay--artifact-cache nil)
 (defvar-local typst-overlay--compile-queue nil)
 (defvar-local typst-overlay--active-compiles 0)
@@ -364,8 +365,7 @@ Math nodes that appear after a parse error in the document are excluded."
 
 (cl-defstruct typst-overlay-analysis
   code-nodes
-  math-nodes
-  first-error)
+  math-nodes)
 
 (defun typst-overlay--query-nodes (root)
   "Return the `code', `math' and `binder' nodes under ROOT, as query captures.
@@ -386,8 +386,7 @@ are found in one pass, as each query walks the whole tree."
 
 (defun typst-overlay--analyze-typst ()
   "Analyze the current Typst buffer using tree-sitter.
-Return a `typst-overlay-analysis' with its code nodes, math nodes
-and the position of the first parse error, if any.
+Return a `typst-overlay-analysis' with its code nodes and math nodes.
 
 A syntax error in one equation usually makes tree-sitter give up on
 the rest of the document, or read the rest of the document as part of
@@ -409,8 +408,7 @@ so they are compiled and underlined with their error."
                   (nconc (typst-overlay--collect-math-nodes captures first-error)
                          (mapcar (pcase-lambda (`(,beg . ,end))
                                    (typst-overlay--span-math-node beg end))
-                                 (cdr repair))))
-     :first-error first-error)))
+                                 (cdr repair)))))))
 
 (defvar typst-overlay--repair-buffer nil
   "Hidden buffer holding a copy of a Typst buffer being repaired.")
@@ -694,8 +692,7 @@ Preludes come from Typst export blocks, see
             (goto-char (1+ beg))))))
     (make-typst-overlay-analysis
      :code-nodes (typst-overlay--org-code-nodes)
-     :math-nodes (nreverse math-nodes)
-     :first-error nil)))
+     :math-nodes (nreverse math-nodes))))
 
 ;; snapshot
 (cl-defstruct typst-overlay-element
@@ -879,118 +876,7 @@ Each math node becomes an element paired with its prelude code."
         (push element elements)))
     (make-typst-overlay-snapshot :elements (nreverse elements))))
 
-;; differ
-(cl-defstruct typst-overlay-diff-entry
-  status   ;; 'unchanged 'moved 'added
-  old      ;; old typst-overlay-element or nil
-  new)     ;; new typst-overlay-element
-
-(cl-defstruct typst-overlay-diff
-  entries   ;; ordered by new snapshot
-  deleted)  ;; list of old typst-overlay-element
-
-(defun typst-overlay--same-element-position-p (old-element new-element)
-  "Return non-nil if OLD-ELEMENT and NEW-ELEMENT span the same region."
-  (and (= (typst-overlay-element-beg old-element)
-          (typst-overlay-element-beg new-element))
-       (= (typst-overlay-element-end old-element)
-          (typst-overlay-element-end new-element))))
-
-(defun typst-overlay--build-element-queues (elements)
-  "Return hash table mapping cache-key to list of ELEMENTS in order."
-  (let ((table (make-hash-table :test #'equal)))
-    (dolist (element elements)
-      (let* ((cache-key (typst-overlay-element-cache-key element))
-             (queue (gethash cache-key table)))
-        (puthash cache-key
-                 (cons element queue)
-                 table)))
-    (maphash (lambda (key queue)
-               (puthash key (nreverse queue) table))
-             table)
-    table))
-
-(defun typst-overlay--find-old-match (new-element old-queues)
-  "Return first unmatched old element for NEW-ELEMENT in OLD-QUEUES, or nil."
-  (let* ((cache-key (typst-overlay-element-cache-key new-element))
-         (queue (gethash cache-key old-queues)))
-    (car queue)))
-
-(defun typst-overlay--consume-old-match (element old-queues)
-  "Consume one unmatched old element with ELEMENT's cache-key from OLD-QUEUES."
-  (let* ((cache-key (typst-overlay-element-cache-key element))
-         (queue (gethash cache-key old-queues)))
-    ;; Drop the first unmatched old element from the queue.
-    (puthash cache-key (cdr queue) old-queues)))
-
-(defun typst-overlay--make-added-entry (new-element)
-  "Return a diff entry marking NEW-ELEMENT as added."
-  (make-typst-overlay-diff-entry
-   :status 'added
-   :old nil
-   :new new-element))
-
-(defun typst-overlay--make-matched-entry (old-element new-element)
-  "Return a diff entry matching OLD-ELEMENT to NEW-ELEMENT.
-The status is `unchanged' if both span the same region, else `moved'."
-  (let ((status (if (typst-overlay--same-element-position-p
-                     old-element new-element)
-                    'unchanged
-                  'moved)))
-    (make-typst-overlay-diff-entry
-     :status status
-     :old old-element
-     :new new-element)))
-
-(defun typst-overlay--diff-snapshots (old-snapshot new-snapshot)
-  "Compute diff from OLD-SNAPSHOT to NEW-SNAPSHOT.
-
-Elements are matched by `cache-key` (render identity).  Because
-multiple elements may share the same cache-key, OLD elements are
-grouped into queues (one queue per cache-key).
-
-We then walk NEW elements in document order and try to consume
-one matching OLD element from the corresponding queue:
-
-- If a match is found:
-  - same position → unchanged
-  - different position → moved
-  The matched OLD element is removed from the queue.
-
-- If no match is found:
-  → added
-
-After processing all NEW elements, any OLD elements left in the
-queues were not matched and are therefore deleted.
-
-The resulting diff contains:
-- `entries`: ordered like NEW-SNAPSHOT
-- `deleted`: remaining OLD elements"
-  (let* ((old-elements (typst-overlay-snapshot-elements old-snapshot))
-         (new-elements (typst-overlay-snapshot-elements new-snapshot))
-         (old-queues (typst-overlay--build-element-queues old-elements))
-         entries
-         deleted)
-    (dolist (new-element new-elements)
-      (let ((old-element
-             (typst-overlay--find-old-match new-element old-queues)))
-        (cond
-         (old-element
-          (typst-overlay--consume-old-match new-element old-queues)
-          (push (typst-overlay--make-matched-entry old-element new-element)
-                entries))
-         (t
-          (push (typst-overlay--make-added-entry new-element)
-                entries)))))
-    (maphash
-     (lambda (_cache-key queue)
-       (setq deleted (nconc (nreverse queue) deleted)))
-     old-queues)
-    (make-typst-overlay-diff
-     :entries (nreverse entries)
-     :deleted (nreverse deleted))))
-
-;; planer
+;; reconcile
 (cl-defstruct typst-overlay-artifact
   cache-key    ;; string: render identity
   svg-path)    ;; string: path to rendered svg
@@ -1001,31 +887,13 @@ The cache folder may be deleted while overlays are shown."
   (and artifact
        (file-exists-p (typst-overlay-artifact-svg-path artifact))))
 
-(defun typst-overlay--artifact-reusable-p (record element artifact)
-  "Return non-nil if ARTIFACT, RECORD's, can be shown for ELEMENT.
-It can if RECORD's overlay already shows it where ELEMENT is, as when
-text typed before ELEMENT moved it, or else if its SVG is on disk.
-The overlay is checked first: after an edit, every equation after it
-has moved, and checking the disk for each of them is slow."
-  (or (and record (typst-overlay--overlay-shows-p record element artifact))
-      (typst-overlay--artifact-live-p artifact)))
-
+;; An equation's identity is its overlay, which Emacs moves with the
+;; text.  A refresh finds each equation's record by where the overlay
+;; is by then, so equations that only moved need nothing done.
 (cl-defstruct typst-overlay-record
-  element      ;; typst-overlay-element (current occurrence)
-  state        ;; 'rendering 'visible 'stale 'failed 'unstarted
-  overlay      ;; Emacs overlay or nil
-  artifact     ;; typst-overlay-artifact or nil
-  generation)  ;; integer: guards async staleness
-
-(cl-defstruct typst-overlay-registry
-  records      ;; hash table: occurrence-key -> typst-overlay-record
-  generation)  ;; latest generation applied
-
-(defun typst-overlay--make-registry ()
-  "Return an empty `typst-overlay-registry'."
-  (make-typst-overlay-registry
-   :records (make-hash-table :test #'equal)
-   :generation 0))
+  element      ;; typst-overlay-element, with the position it was found at
+  state        ;; 'unstarted 'compiling 'visible 'failed
+  overlay)     ;; Emacs overlay over it, deleted once its image is outdated
 
 (defun typst-overlay--make-artifact-cache ()
   "Return an empty artifact cache."
@@ -1044,264 +912,80 @@ has moved, and checking the disk for each of them is slow."
                    typst-overlay--artifact-cache))))))
 
 (defun typst-overlay--ensure-runtime ()
-  "Create the registry and artifact cache if they do not exist yet."
-  (unless typst-overlay--registry
-    (setq typst-overlay--registry
-          (typst-overlay--make-registry)))
+  "Create the artifact cache if it does not exist yet."
   (unless typst-overlay--artifact-cache
     (setq typst-overlay--artifact-cache
           (typst-overlay--make-artifact-cache))
     (typst-overlay--load-artifact-cache)))
 
-(defun typst-overlay--occurrence-key (element)
-  "Return the registry key for ELEMENT, its (BEG . END) region."
-  (cons (typst-overlay-element-beg element)
-        (typst-overlay-element-end element)))
+(defun typst-overlay--match-records (elements records)
+  "Match ELEMENTS to the RECORDS already over them.
+Return (MATCHES . UNMATCHED): the record of each element, in order, or
+nil if it needs a new one, and the other records with an overlay."
+  (let ((by-start (make-hash-table))
+        matches)
+    (dolist (record records)
+      (when-let* ((start (overlay-start (typst-overlay-record-overlay record))))
+        (puthash start record by-start)))
+    (dolist (element elements)
+      (let* ((start (typst-overlay-element-beg element))
+             (record (gethash start by-start)))
+        (if (and record (typst-overlay--record-current-p record element))
+            (remhash start by-start)
+          (setq record nil))
+        (push record matches)))
+    (cons (nreverse matches) (hash-table-values by-start))))
 
-(cl-defstruct typst-overlay-delete-op
-  old)
+(defun typst-overlay--record-current-p (record element)
+  "Return non-nil if RECORD, whose overlay starts at ELEMENT, is ELEMENT's.
+Its image, its error, or the result it is waiting for, then still
+stands.  An equation whose compile could not be started is tried again
+at every refresh."
+  (and (= (overlay-end (typst-overlay-record-overlay record))
+          (typst-overlay-element-end element))
+       (equal (typst-overlay-element-cache-key (typst-overlay-record-element record))
+              (typst-overlay-element-cache-key element))
+       (not (eq (typst-overlay-record-state record) 'unstarted))))
 
-(cl-defstruct typst-overlay-place-op
-  old       ;; old element or nil
-  new       ;; new element
-  artifact) ;; artifact to place
-
-(cl-defstruct typst-overlay-move-op
-  old       ;; old element, whose record is kept as it is
-  new)      ;; new element
-
-(cl-defstruct typst-overlay-render-op
-  old       ;; old element or nil
-  new)      ;; new element
-
-(cl-defstruct typst-overlay-render-plan
-  generation
-  delete
-  move
-  place
-  render)
-
-(defun typst-overlay--plan-render (diff registry artifact-cache generation)
-  "Build a renderer-facing plan from DIFF and current runtime state.
-REGISTRY stores per-occurrence runtime records.
-ARTIFACT-CACHE is a hash table mapping cache-key to typst-overlay-artifact.
-GENERATION is the generation to stamp onto the returned plan."
-  (let (move place render)
-    (dolist (entry (typst-overlay-diff-entries diff))
-      (let ((op (typst-overlay--plan-entry entry registry artifact-cache)))
-        (cond
-         ((typst-overlay-move-op-p op) (push op move))
-         ((typst-overlay-place-op-p op) (push op place))
-         ((typst-overlay-render-op-p op) (push op render)))))
-    (make-typst-overlay-render-plan
-     :generation generation
-     :delete (mapcar (lambda (old) (make-typst-overlay-delete-op :old old))
-                     (typst-overlay-diff-deleted diff))
-     :move (nreverse move)
-     :place (nreverse place)
-     :render (nreverse render))))
-
-(defun typst-overlay--plan-entry (entry registry artifact-cache)
-  "Return the op for the diff ENTRY, or nil if it needs none.
-A place op shows an artifact it can reuse, from REGISTRY or
-ARTIFACT-CACHE, a render op compiles it again, and a move op keeps the
-error overlay of a failed equation.
-
-Cases:
-- unchanged + no overlay + artifact on disk  -> place-op
-- unchanged + stale record, nothing on disk  -> render-op
-- unchanged + compile could not be started   -> render-op
-- moved + old record's artifact reusable     -> place-op
-- moved + failed, error overlay moved along  -> move-op
-- moved otherwise                            -> render-op
-- added + artifact cache hit                 -> place-op
-- added otherwise                            -> render-op"
-  (let* ((old-element (typst-overlay-diff-entry-old entry))
-         (new-element (typst-overlay-diff-entry-new entry))
-         (record (and old-element
-                      (typst-overlay--get-record registry old-element)))
-         (artifact (and record (typst-overlay-record-artifact record))))
-    (cl-flet ((place (artifact)
-                (make-typst-overlay-place-op
-                 :old old-element :new new-element :artifact artifact))
-              (render ()
-                (make-typst-overlay-render-op
-                 :old old-element :new new-element)))
-      (pcase (typst-overlay-diff-entry-status entry)
-        ('unchanged
-         (cond
-          ((null record) nil)
-          ;; Its error overlay stays until it is tried again.
-          ((eq (typst-overlay-record-state record) 'unstarted) (render))
-          ;; Overlay first: checking the disk for every equation is slow.
-          ;; A stale record has no overlay.
-          ((null (typst-overlay-record-overlay record))
-           (cond
-            ((typst-overlay--artifact-live-p artifact) (place artifact))
-            ((eq (typst-overlay-record-state record) 'stale) (render))))))
-        ('moved
-         (cond
-          ((typst-overlay--artifact-reusable-p record new-element artifact)
-           (place artifact))
-          ;; It would only fail again.
-          ((and record
-                (eq (typst-overlay-record-state record) 'failed)
-                (typst-overlay--overlay-covers-p record new-element))
-           (make-typst-overlay-move-op :old old-element :new new-element))
-          (t (render))))
-        ('added
-         (let ((artifact (gethash (typst-overlay-element-cache-key new-element)
-                                  artifact-cache)))
-           (if (typst-overlay--artifact-live-p artifact)
-               (place artifact)
-             (render))))))))
-
-(defun typst-overlay--get-record (registry element)
-  "Return the record for ELEMENT in REGISTRY, or nil if none exists."
-  (gethash (typst-overlay--occurrence-key element)
-           (typst-overlay-registry-records registry)))
+(defun typst-overlay--reconcile (elements artifact-cache)
+  "Give each of ELEMENTS a record, and delete the records of others.
+Elements without one yet are shown from ARTIFACT-CACHE, or else
+compiled.  The disk is only checked for those: after an edit, every
+equation after it has moved, and checking it for each of them is slow."
+  (pcase-let ((`(,matches . ,unmatched)
+               (typst-overlay--match-records elements typst-overlay--records)))
+    (dolist (record unmatched)
+      (delete-overlay (typst-overlay-record-overlay record)))
+    (setq typst-overlay--records
+          (cl-mapcar (lambda (element record)
+                       (or record (typst-overlay--make-record element)))
+                     elements matches))
+    (let (compile)
+      (dolist (record typst-overlay--records)
+        ;; Only new ones are, see `typst-overlay--record-current-p'.
+        (when (eq (typst-overlay-record-state record) 'unstarted)
+          (let ((artifact (gethash (typst-overlay-element-cache-key
+                                    (typst-overlay-record-element record))
+                                   artifact-cache)))
+            (if (typst-overlay--artifact-live-p artifact)
+                (typst-overlay--show-image record artifact)
+              (push record compile)))))
+      (typst-overlay--start-renders (nreverse compile) artifact-cache))))
 
 ;; render
-(defun typst-overlay--apply-render-plan (plan registry artifact-cache)
-  "Apply PLAN by mutating REGISTRY and runtime state.
-ARTIFACT-CACHE is passed on when starting renders."
-  (let* ((generation (typst-overlay-render-plan-generation plan))
-         (move-ops (typst-overlay-render-plan-move plan))
-         (place-ops (typst-overlay-render-plan-place plan))
-         (render-ops (typst-overlay-render-plan-render plan))
-         ;; Take out every old record before storing any new one: an
-         ;; element may move to where another one was, as when two are
-         ;; swapped, and would overwrite its record.
-         (move-records (mapcar (lambda (op)
-                                 (typst-overlay--take-record
-                                  registry (typst-overlay-move-op-old op)))
-                               move-ops))
-         (place-records (mapcar (lambda (op)
-                                  (typst-overlay--take-record
-                                   registry (typst-overlay-place-op-old op)))
-                                place-ops))
-         (render-records (mapcar (lambda (op)
-                                   (typst-overlay--take-record
-                                    registry (typst-overlay-render-op-old op)))
-                                 render-ops)))
-    (dolist (op (typst-overlay-render-plan-delete plan))
-      (typst-overlay--apply-delete-op op registry))
-    (cl-mapc (lambda (op record)
-               (typst-overlay--apply-move-op op record registry generation))
-             move-ops move-records)
-    (cl-mapc (lambda (op record)
-               (typst-overlay--apply-place-op op record registry generation))
-             place-ops place-records)
-    (typst-overlay--start-renders
-     (cl-mapcar (lambda (op record)
-                  (typst-overlay--apply-render-op op record registry generation))
-                render-ops render-records)
-     generation artifact-cache)
-    (setf (typst-overlay-registry-generation registry) generation)))
-
-(defun typst-overlay--take-record (registry element)
-  "Remove the record for ELEMENT from REGISTRY and return it.
-Its overlay is kept, for the op applied to it to reuse or delete.
-Return nil if ELEMENT is nil or has no record."
-  (let ((record (and element (typst-overlay--get-record registry element))))
-    (when record
-      (typst-overlay--remove-record registry element))
-    record))
-
-(defun typst-overlay--apply-delete-op (op registry)
-  "Apply delete OP by removing overlay and record from REGISTRY."
-  (let* ((old-element (typst-overlay-delete-op-old op))
-         (record (typst-overlay--get-record registry old-element)))
-    (when record
-      (typst-overlay--delete-record-overlay record)
-      (typst-overlay--remove-record registry old-element))))
-
-(defun typst-overlay--apply-move-op (op record registry generation)
-  "Apply move OP by storing RECORD for its new element in REGISTRY.
-RECORD is the old element's record, already taken out.  Its overlay
-has moved with the text, so it is kept.  GENERATION stamps the record."
-  (let ((new-element (typst-overlay-move-op-new op)))
-    (setf (typst-overlay-record-element record) new-element
-          (typst-overlay-record-generation record) generation)
-    (typst-overlay--put-record registry new-element record)))
-
-(defun typst-overlay--apply-place-op (op record registry generation)
-  "Apply place OP by making its new element visible in REGISTRY.
-RECORD is the old element's record, already taken out, or nil.
-GENERATION stamps the record so stale async results can be ignored.
-
-An equation moves when text is typed before it, and its overlay moves
-with it.  So an overlay already showing ARTIFACT where the equation
-is now is kept, rather than replaced by reading the SVG again."
-  (let ((new-element (typst-overlay-place-op-new op))
-        (artifact (typst-overlay-place-op-artifact op)))
-    (unless record
-      (setq record (make-typst-overlay-record)))
-    (unless (typst-overlay--overlay-shows-p record new-element artifact)
-      (typst-overlay--delete-record-overlay record)
-      (setf (typst-overlay-record-overlay record)
-            (typst-overlay--place-artifact-overlay new-element artifact)))
-    (setf (typst-overlay-record-element record) new-element
-          (typst-overlay-record-state record) 'visible
-          (typst-overlay-record-artifact record) artifact
-          (typst-overlay-record-generation record) generation)
-    (typst-overlay--put-record registry new-element record)))
-
-(defun typst-overlay--overlay-shows-p (record element artifact)
-  "Return non-nil if RECORD's overlay shows ARTIFACT over ELEMENT."
-  (and (typst-overlay--overlay-covers-p record element)
-       (overlay-get (typst-overlay-record-overlay record) 'typst-overlay)
-       (eq (typst-overlay-record-artifact record) artifact)))
-
-(defun typst-overlay--overlay-covers-p (record element)
-  "Return non-nil if RECORD has a live overlay, exactly over ELEMENT."
-  (let ((overlay (typst-overlay-record-overlay record)))
-    (and overlay
-         (overlay-buffer overlay)
-         (= (overlay-start overlay) (typst-overlay-element-beg element))
-         (= (overlay-end overlay) (typst-overlay-element-end element)))))
-
-(defun typst-overlay--apply-render-op (op record registry generation)
-  "Apply render OP by registering its new element in REGISTRY.
-RECORD is the old element's record, already taken out, or nil.  It is
-stamped with GENERATION.  Return the new element, to be rendered by
-`typst-overlay--start-renders'."
-  (let ((new-element (typst-overlay-render-op-new op)))
-    (if record
-        (typst-overlay--delete-record-overlay record)
-      (setq record (make-typst-overlay-record)))
-    (setf (typst-overlay-record-element record) new-element
-          (typst-overlay-record-state record) 'rendering
-          (typst-overlay-record-overlay record) nil
-          (typst-overlay-record-artifact record) nil
-          (typst-overlay-record-generation record) generation)
-    (typst-overlay--put-record registry new-element record)
-    new-element))
-
-(defun typst-overlay--put-record (registry element record)
-  "Store RECORD for ELEMENT occurrence key in REGISTRY."
-  (puthash (typst-overlay--occurrence-key element)
-           record
-           (typst-overlay-registry-records registry)))
-
-(defun typst-overlay--remove-record (registry element)
-  "Remove ELEMENT occurrence key entry from REGISTRY."
-  (remhash (typst-overlay--occurrence-key element)
-           (typst-overlay-registry-records registry)))
-
-(defun typst-overlay--delete-record-overlay (record)
-  "Delete RECORD live overlay, if any, and clear the slot."
-  (let ((overlay (typst-overlay-record-overlay record)))
-    (when overlay
-      (delete-overlay overlay)
-      (setf (typst-overlay-record-overlay record) nil))))
-
-(defun typst-overlay--place-artifact-overlay (element artifact)
-  "Place ARTIFACT for ELEMENT and return the created overlay."
-  (typst-overlay--place-overlay-from-svg
-   (typst-overlay-element-beg element)
-   (typst-overlay-element-end element)
-   (typst-overlay-artifact-svg-path artifact)))
+(defun typst-overlay--make-record (element)
+  "Return a new, `unstarted' record for ELEMENT, with an overlay over it.
+The overlay shows nothing yet.  It follows edits made while ELEMENT is
+compiled, so the result is placed where ELEMENT is by then.  Text
+typed right before or after ELEMENT stays outside it."
+  (let ((overlay (make-overlay (typst-overlay-element-beg element)
+                               (typst-overlay-element-end element)
+                               nil t nil)))
+    (overlay-put overlay 'typst-overlay-record t)
+    (overlay-put overlay 'evaporate t)
+    (make-typst-overlay-record :element element
+                               :state 'unstarted
+                               :overlay overlay)))
 
 (defun typst-overlay--overlay-at-point ()
   "Return the Typst overlay at point, or nil."
@@ -1401,18 +1085,12 @@ Otherwise the preview is removed."
   (setq typst-overlay--preview nil))
 
 (defun typst-overlay--invalidate-overlay (overlay &rest _args)
-  "Delete OVERLAY if its underlying text is modified."
+  "Delete OVERLAY if its underlying text is modified.
+The next refresh then gives its equation a new record."
   (when (overlayp overlay)
     (when (eq overlay typst-overlay--active-overlay)
       (setq typst-overlay--active-overlay nil))
-    (delete-overlay overlay)
-    (when typst-overlay--registry
-      (maphash
-       (lambda (_key record)
-         (when (eq (typst-overlay-record-overlay record) overlay)
-           (setf (typst-overlay-record-overlay record) nil
-                 (typst-overlay-record-state record) 'stale)))
-       (typst-overlay-registry-records typst-overlay--registry)))))
+    (delete-overlay overlay)))
 
 (defun typst-overlay--read-svg (svg-path)
   "Read SVG-PATH, drawing its black in the color of the text around it.
@@ -1462,23 +1140,22 @@ or those cached before this was written to the SVG, are centered."
         (max 0 (min 100 (round (* 100 (/ (- height depth) height))))))
     'center))
 
-(defun typst-overlay--place-overlay-from-svg (beg end svg-path)
-  "Create and return an overlay from BEG to END displaying SVG-PATH."
-  (typst-overlay--mark-used svg-path)
-  (let* ((svg-data (typst-overlay--read-svg svg-path))
-         (image (typst-overlay--create-image svg-data))
-         (overlay (make-overlay beg end nil t nil)))
+(defun typst-overlay--show-image (record artifact)
+  "Show ARTIFACT, RECORD's image, on its overlay."
+  (let* ((svg-path (typst-overlay-artifact-svg-path artifact))
+         (image (typst-overlay--create-image (typst-overlay--read-svg svg-path)))
+         (overlay (typst-overlay-record-overlay record)))
+    (typst-overlay--mark-used svg-path)
+    (setf (typst-overlay-record-state record) 'visible)
     (overlay-put overlay 'display image)
     (overlay-put overlay 'face 'typst-overlay-equation)
     (overlay-put overlay 'typst-overlay t)
     (overlay-put overlay 'typst-overlay-image image)
-    (overlay-put overlay 'evaporate t)
     (overlay-put overlay 'modification-hooks '(typst-overlay--invalidate-overlay))
-    (when (and (>= (point) beg) (<= (point) end))
+    (when (<= (overlay-start overlay) (point) (overlay-end overlay))
       (typst-overlay--hide-overlay overlay)
       (setq typst-overlay--active-overlay overlay)
-      (typst-overlay--update-preview))
-    overlay))
+      (typst-overlay--update-preview))))
 
 ;; Watched rather than given a Customize setter, so `setq' resizes
 ;; the equations too.
@@ -1525,13 +1202,9 @@ Each image keeps its SVG data, so nothing is read or compiled."
     (typst-overlay--show-overlay typst-overlay--active-overlay))
   (setq typst-overlay--active-overlay nil)
   (typst-overlay--delete-preview)
-  (when typst-overlay--registry
-    (maphash
-     (lambda (_key record)
-       (typst-overlay--delete-record-overlay record))
-     (typst-overlay-registry-records typst-overlay--registry)))
-  (setq typst-overlay--snapshot nil
-        typst-overlay--registry nil
+  (dolist (record typst-overlay--records)
+    (delete-overlay (typst-overlay-record-overlay record)))
+  (setq typst-overlay--records nil
         typst-overlay--artifact-cache nil))
 
 ;; batch compile
@@ -1575,9 +1248,8 @@ Each image keeps its SVG data, so nothing is read or compiled."
 
 (cl-defstruct typst-overlay-job
   element      ;; typst-overlay-element to render
-  generation   ;; generation of the refresh that started it
   svg-path     ;; where its SVG goes in the cache
-  occurrences) ;; (ELEMENT . MARKERS) for each equation it renders
+  records)     ;; typst-overlay-record of each equation it renders
 
 (cl-defstruct typst-overlay-job-lines
   beg          ;; first line of the job's block
@@ -1757,42 +1429,40 @@ With 0, nothing would ever be compiled."
     (let ((thunk (pop typst-overlay--compile-queue)))
       (funcall thunk))))
 
-(defun typst-overlay--start-renders (elements generation artifact-cache)
-  "Start async renders for ELEMENTS at GENERATION.
-Elements with the same cache key, such as an $x$ written many times,
+(defun typst-overlay--start-renders (records artifact-cache)
+  "Start async renders for the equations of RECORDS.
+Those with the same cache key, such as an $x$ written many times,
 share one job, whose image is shown for all of them.  Jobs are spread
 evenly over at most `typst-overlay-max-active-compiles' batches,
 which run in parallel.  ARTIFACT-CACHE receives the results."
-  (when elements
+  (when records
     (let* ((jobs (mapcar
                   (lambda (group)
-                    (make-typst-overlay-job
-                     :element (car group)
-                     :generation generation
-                     :svg-path (typst-overlay--artifact-svg-path
-                                (typst-overlay-element-cache-key (car group)))
-                     ;; Markers follow edits made while compiling, so the
-                     ;; result can be placed where the equation is by then.
-                     :occurrences (mapcar (lambda (element)
-                                            (cons element
-                                                  (typst-overlay--element-markers element)))
-                                          group)))
-                  (typst-overlay--group-by-cache-key elements)))
+                    (let ((element (typst-overlay-record-element (car group))))
+                      (dolist (record group)
+                        (setf (typst-overlay-record-state record) 'compiling))
+                      (make-typst-overlay-job
+                       :element element
+                       :svg-path (typst-overlay--artifact-svg-path
+                                  (typst-overlay-element-cache-key element))
+                       :records group)))
+                  (typst-overlay--group-by-cache-key records)))
            (size (ceiling (length jobs)
                           (float (typst-overlay--max-active-compiles)))))
       (dolist (batch (seq-split jobs size))
         (typst-overlay--queue-batch batch artifact-cache)))))
 
-(defun typst-overlay--group-by-cache-key (elements)
-  "Return ELEMENTS grouped by cache key, as a list of lists.
-Groups are ordered by their first element, and keep ELEMENTS' order."
+(defun typst-overlay--group-by-cache-key (records)
+  "Return RECORDS grouped by their element's cache key, as a list of lists.
+Groups are ordered by their first record, and keep RECORDS' order."
   (let ((groups (make-hash-table :test #'equal))
         keys)
-    (dolist (element elements)
-      (let ((key (typst-overlay-element-cache-key element)))
+    (dolist (record records)
+      (let ((key (typst-overlay-element-cache-key
+                  (typst-overlay-record-element record))))
         (unless (gethash key groups)
           (push key keys))
-        (push element (gethash key groups))))
+        (push record (gethash key groups))))
     (mapcar (lambda (key) (nreverse (gethash key groups)))
             (nreverse keys))))
 
@@ -1903,9 +1573,7 @@ leaving nothing behind, if typst cannot be started."
 DIR holds its pages, OK and OUTPUT are the compile result.
 ARTIFACT-CACHE receives the results.  Batches from before a teardown,
 whose SESSION is outdated, are ignored."
-  (if (/= session typst-overlay--session)
-      (dolist (job jobs)
-        (typst-overlay--release-job job))
+  (when (= session typst-overlay--session)
     (cl-decf typst-overlay--active-compiles)
     (typst-overlay--warn-unknown-fonts output)
     (let* ((pages (typst-overlay--batch-pages dir))
@@ -1966,69 +1634,37 @@ is warned about once."
               "Typst did not find font \"%s\".  Add its folder to `typst-overlay-font-paths', or set `typst-overlay-system-fonts' to t"
               font))))))))
 
-(defun typst-overlay--release-job (job)
-  "Release JOB's markers."
-  (pcase-dolist (`(,_ . ,markers) (typst-overlay-job-occurrences job))
-    (set-marker (car markers) nil)
-    (set-marker (cdr markers) nil)))
-
 (defun typst-overlay--finish-job (job artifact-cache error &optional state)
   "Show the result of JOB for each of its equations: its SVG, or ERROR.
 ERROR is nil for a successful result, which ARTIFACT-CACHE receives.
-STATE is the state of a failed equation's record, by default `failed'."
-  (pcase-dolist (`(,element . ,markers) (typst-overlay-job-occurrences job))
-    (let ((current (typst-overlay--relocate-element element markers)))
-      (if error
-          (typst-overlay--handle-render-failure
-           element current (typst-overlay-job-generation job) error state)
-        (typst-overlay--handle-render-success
-         element current (typst-overlay-job-generation job)
-         (typst-overlay-element-cache-key element)
-         (typst-overlay-job-svg-path job) artifact-cache))))
-  (typst-overlay--release-job job))
+STATE is the state of a failed equation's record, by default `failed'.
 
-(defun typst-overlay--element-markers (element)
-  "Return markers (BEG . END) around ELEMENT that follow later edits.
-Text typed right before or after ELEMENT stays outside the markers."
-  (cons (copy-marker (typst-overlay-element-beg element) t)
-        (copy-marker (typst-overlay-element-end element))))
+An equation edited while compiling gets no result, and a new record at
+the next refresh."
+  (let ((artifact (unless error
+                    (make-typst-overlay-artifact
+                     :cache-key (typst-overlay-element-cache-key
+                                 (typst-overlay-job-element job))
+                     :svg-path (typst-overlay-job-svg-path job)))))
+    (when artifact
+      (puthash (typst-overlay-artifact-cache-key artifact) artifact artifact-cache))
+    (dolist (record (typst-overlay-job-records job))
+      (cond
+       ((not (typst-overlay--text-unchanged-p record))
+        (delete-overlay (typst-overlay-record-overlay record)))
+       (artifact (typst-overlay--show-image record artifact))
+       (t (typst-overlay--show-error record error state))))))
 
-(defun typst-overlay--relocate-element (element markers)
-  "Return ELEMENT at its current position, or nil if its text changed.
-MARKERS is a (BEG . END) pair from `typst-overlay--element-markers',
-made when ELEMENT's render started."
-  (let ((beg (marker-position (car markers)))
-        (end (marker-position (cdr markers))))
-    (when (and beg end
-               (string= (buffer-substring-no-properties beg end)
-                        (typst-overlay-element-text element)))
-      (let ((current (copy-typst-overlay-element element)))
-        (setf (typst-overlay-element-beg current) beg
-              (typst-overlay-element-end current) end)
-        current))))
-
-(defun typst-overlay--handle-render-success
-    (element current generation cache-key svg-path artifact-cache)
-  "Commit successful render for ELEMENT if GENERATION is still current.
-CURRENT is ELEMENT at its position now, or nil if its text changed
-while compiling; then the artifact is kept for the next refresh.
-CACHE-KEY, SVG-PATH and ARTIFACT-CACHE describe the new artifact."
-  (when typst-overlay-mode
-    (let* ((record (typst-overlay--get-record typst-overlay--registry element))
-           (artifact (make-typst-overlay-artifact
-                      :cache-key cache-key
-                      :svg-path svg-path)))
-      (puthash cache-key artifact artifact-cache)
-      (when (and record
-                 (= (typst-overlay-record-generation record) generation))
-        (typst-overlay--delete-record-overlay record)
-        (setf (typst-overlay-record-artifact record) artifact)
-        (if current
-            (setf (typst-overlay-record-state record) 'visible
-                  (typst-overlay-record-overlay record)
-                  (typst-overlay--place-artifact-overlay current artifact))
-          (setf (typst-overlay-record-state record) 'stale
-                (typst-overlay-record-overlay record) nil))))))
+(defun typst-overlay--text-unchanged-p (record)
+  "Return non-nil if RECORD's overlay is still over its equation's text.
+It is not if the text was edited since, or if a refresh deleted the
+overlay because the equation is gone."
+  (let ((overlay (typst-overlay-record-overlay record)))
+    (and (overlay-buffer overlay)
+         (string= (buffer-substring-no-properties (overlay-start overlay)
+                                                  (overlay-end overlay))
+                  (typst-overlay-element-text
+                   (typst-overlay-record-element record))))))
 
 (defun typst-overlay--compile-error-summary (output)
   "Return the message of the first error in typst OUTPUT."
@@ -2040,35 +1676,17 @@ CACHE-KEY, SVG-PATH and ARTIFACT-CACHE describe the new artifact."
         (car lines)
         "Compilation failed")))
 
-(defun typst-overlay--handle-render-failure
-    (element current generation message &optional state)
-  "Mark ELEMENT failed if its record still matches GENERATION.
-CURRENT is ELEMENT at its position now, or nil if its text changed
-while compiling.  If CURRENT is non-nil, underline it with face
-`typst-overlay-error' and attach the error MESSAGE, which is shown
-when point enters the equation.  The record's STATE is `failed', or
-`unstarted' if its compile could not be started."
-  (when typst-overlay-mode
-    (let ((record (typst-overlay--get-record typst-overlay--registry element)))
-      (when (and record
-                 (= (typst-overlay-record-generation record) generation))
-        (typst-overlay--delete-record-overlay record)
-        (setf (typst-overlay-record-state record) (or state 'failed)
-              (typst-overlay-record-overlay record)
-              (and current
-                   (typst-overlay--place-error-overlay current message)))))))
-
-(defun typst-overlay--place-error-overlay (element message)
-  "Create and return an overlay marking ELEMENT as failed with MESSAGE."
-  (let ((overlay (make-overlay (typst-overlay-element-beg element)
-                               (typst-overlay-element-end element)
-                               nil t nil)))
+(defun typst-overlay--show-error (record message &optional state)
+  "Mark RECORD's equation as failed with the error MESSAGE.
+It is underlined with face `typst-overlay-error', and MESSAGE is shown
+when point enters it.  The record's STATE is `failed', or `unstarted'
+if its compile could not be started."
+  (let ((overlay (typst-overlay-record-overlay record)))
+    (setf (typst-overlay-record-state record) (or state 'failed))
     (overlay-put overlay 'face 'typst-overlay-error)
     (overlay-put overlay 'typst-overlay-error message)
     (overlay-put overlay 'help-echo message)
-    (overlay-put overlay 'evaporate t)
-    (overlay-put overlay 'modification-hooks '(typst-overlay--invalidate-overlay))
-    overlay))
+    (overlay-put overlay 'modification-hooks '(typst-overlay--invalidate-overlay))))
 
 ;; flymake
 (defvar-local typst-overlay--flymake-report-fn nil
@@ -2217,18 +1835,6 @@ Folders that cannot be written to are left as they are."
                      (file-writable-p typst-overlay-cache-directory))
             (delete-directory folder)))))))
 
-(defun typst-overlay--invalidate-overlays-past-error (first-error)
-  "Delete all overlays starting at or after FIRST-ERROR position."
-  (when (and first-error typst-overlay--registry)
-    (maphash
-     (lambda (_key record)
-       (let ((element (typst-overlay-record-element record)))
-         (when (and element
-                    (>= (typst-overlay-element-beg element) first-error))
-           (typst-overlay--delete-record-overlay record)
-           (setf (typst-overlay-record-state record) 'stale))))
-     (typst-overlay-registry-records typst-overlay--registry))))
-
 ;; loop
 (defun typst-overlay-refresh (&optional force)
   "Refresh Typst overlays for the current buffer.
@@ -2251,29 +1857,14 @@ source is shown until they are compiled."
     ;; is reused.
     (setq typst-overlay--artifact-cache (typst-overlay--make-artifact-cache)))
   (typst-overlay--ensure-runtime)
-  (let* ((old-snapshot (or typst-overlay--snapshot
-                           (make-typst-overlay-snapshot)))
-         ;; The whole buffer, even when narrowed, or every equation
-         ;; outside the narrowing would lose its overlay.
-         (analysis (save-restriction
-                     (widen)
-                     (funcall typst-overlay--analyzer)))
-         (new-snapshot (typst-overlay--make-snapshot analysis))
-         (diff (typst-overlay--diff-snapshots old-snapshot new-snapshot))
-         (generation (1+ (typst-overlay-registry-generation
-                          typst-overlay--registry))))
-    (typst-overlay--invalidate-overlays-past-error
-     (typst-overlay-analysis-first-error analysis))
-    (let ((plan (typst-overlay--plan-render
-                 diff
-                 typst-overlay--registry
-                 typst-overlay--artifact-cache
-                 generation)))
-      (typst-overlay--apply-render-plan
-       plan
-       typst-overlay--registry
-       typst-overlay--artifact-cache)
-      (setq typst-overlay--snapshot new-snapshot)))
+  ;; The whole buffer, even when narrowed, or every equation outside
+  ;; the narrowing would lose its overlay.
+  (let ((analysis (save-restriction
+                    (widen)
+                    (funcall typst-overlay--analyzer))))
+    (typst-overlay--reconcile
+     (typst-overlay-snapshot-elements (typst-overlay--make-snapshot analysis))
+     typst-overlay--artifact-cache))
   (typst-overlay--flymake-report)
   t)
 
@@ -2384,9 +1975,8 @@ them, shown again on top by the next `typst-overlay-mode'."
   "Give an indirect clone of a buffer its own overlays and state.
 For `clone-indirect-buffer-hook', which runs in the clone.  A clone,
 such as the buffer of `org-capture', starts with copies of the
-overlays and with the very registry of the buffer it was cloned from,
-so a refresh in one would move and delete the records of the other,
-which then puts a second overlay on its equations.
+overlays and with the very records of the buffer it was cloned from,
+so a refresh in it would delete the overlays of the other.
 
 Only the artifact cache stays shared: it maps cache keys to files,
 whichever buffer rendered them, so an equation compiled in the clone
@@ -2395,13 +1985,11 @@ is not compiled again in the other buffer."
     (save-restriction
       (widen)
       (dolist (overlay (overlays-in (point-min) (point-max)))
-        (when (or (overlay-get overlay 'typst-overlay)
-                  (overlay-get overlay 'typst-overlay-error)
+        (when (or (overlay-get overlay 'typst-overlay-record)
                   ;; The preview.
                   (overlay-get overlay 'typst-overlay-source))
           (delete-overlay overlay))))
-    (setq typst-overlay--snapshot nil
-          typst-overlay--registry nil
+    (setq typst-overlay--records nil
           typst-overlay--active-overlay nil
           typst-overlay--preview nil
           typst-overlay--compile-queue nil
