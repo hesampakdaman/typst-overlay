@@ -1094,6 +1094,32 @@ See `typst-overlay-test--edit-cases'."
       (should (= (enter 'isearch-repeat-backward) 5))
       (should (= (enter 'mouse-set-point) 5)))))
 
+(ert-deftest typst-overlay-test-no-typst-parser ()
+  "Buffers without a Typst parser, or with another one first, get one."
+  (skip-unless (treesit-language-available-p 'typst))
+  (typst-overlay-test--with-batches "Text $a$ end." #'ignore
+    (text-mode)
+    (typst-overlay-mode 1)
+    (run-compiles)
+    (should (equal (typst-overlay-test--shown) '("$a$"))))
+  ;; Since Emacs 31 an indirect clone does not share its base's parsers.
+  (typst-overlay-test--with-batches "Text $a$ and $b$." #'ignore
+    (text-mode)
+    (typst-overlay-test--setup-typst)
+    (typst-overlay-mode 1)
+    (run-compiles)
+    (let ((clone (make-indirect-buffer (current-buffer)
+                                       (generate-new-buffer-name " *clone*")
+                                       'clone)))
+      (should (equal (with-current-buffer clone (typst-overlay-test--shown))
+                     '("$a$" "$b$")))
+      (kill-buffer clone)))
+  ;; CI has no other grammar.
+  (when (treesit-language-available-p 'json)
+    (should (equal (typst-overlay-test--detect
+                    (lambda () (treesit-parser-create 'json)) "Text $a$ end.")
+                   '("$a$")))))
+
 (ert-deftest typst-overlay-test-narrowed ()
   "Refreshing a narrowed buffer keeps the equations outside it."
   (skip-unless (treesit-language-available-p 'typst))
