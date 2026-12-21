@@ -394,7 +394,7 @@ it, see `typst-overlay--swallowed-dollar'.  So when the buffer has
 either, it is parsed again with its broken equations blanked out, see
 `typst-overlay--repair-parse'.  Those equations are still returned,
 so they are compiled and underlined with their error."
-  (let* ((root (treesit-buffer-root-node))
+  (let* ((root (treesit-parser-root-node (treesit-parser-create 'typst)))
          (captures (typst-overlay--query-nodes root))
          (first-error (typst-overlay--first-error root))
          (repair (and (or first-error (typst-overlay--first-swallowed captures))
