@@ -80,7 +80,7 @@ SVGs are stored as =<cache-key>.svg= in a folder per source folder under =typst-
 =typst-overlay-refresh= runs the pipeline above. It is called when the mode starts, by an idle timer after edits (=typst-overlay--schedule-refresh=), or by hand. =typst-overlay--enable= and =typst-overlay--disable= set up and remove the hooks.
 
 *** =test/typst-overlay-test.el=
-The tests are table-driven. Detection tables pair an input with the equations that should be found in it. The /Edits/ tables apply steps (insert, refresh, run compiles, compile out of order, delete the cache, reopen) and check what was compiled and what each equation shows. Most behavior changes should come with a row in one of these tables.
+The tests are table-driven. Detection tables pair an input with the equations that should be found in it. The /Edits/ tables apply steps (insert, refresh, run compiles, compile out of order, delete the cache, reopen) and check what was compiled and what each equation shows. Most behavior changes should come with a row in one of these tables. These tests use a fake typst; the /End to end/ table runs the real one, to notice when its SVG output or diagnostics change, and is skipped if typst is not installed.
 
 ** Invariants
 - *The analyzer is the only mode-specific code.* Org and Typst buffers differ only in how math and code nodes are found. If you find yourself checking the major mode further down, the difference belongs in the analysis instead.
