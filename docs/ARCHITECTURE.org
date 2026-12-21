@@ -8,18 +8,17 @@ typst-overlay takes a buffer, finds the Typst equations in it, and covers each o
 Every refresh works from scratch at the top and does as little as it can at the bottom:
 
 #+begin_example
-  buffer ──analyze──▶ analysis ──snapshot──▶ snapshot ──diff──▶ diff ──plan──▶ plan ──apply──▶ overlays
-                                                ▲                                 │
-                                         previous snapshot                  render ops
-                                                                                  ▼
-                                                      overlays ◀── finish ◀── typst (async, batched)
+  buffer ──analyze──▶ analysis ──snapshot──▶ elements ──reconcile──▶ records and their overlays
+                                                            │                     ▲
+                                                         to compile               │
+                                                            ▼                     │
+                                                 typst (async, batched) ───────finish
 #+end_example
 
 1. *Analyze*: read the whole buffer and return its math nodes (the equations) and code nodes (the =#let=, =#import= and =#include= code around them).
 2. *Snapshot*: turn each math node into an /element/: its text, its prelude (the code it sees), and a /cache key/ that hashes everything that affects its image.
-3. *Diff*: match the new snapshot against the last one by cache key. Each new element is =unchanged=, =moved= or =added=; old elements left over are deleted.
-4. *Plan*: decide, for each entry, whether an image already exists (/place/), its error still stands where the equation moved to (/move/), or the equation must be compiled (/render/).
-5. *Apply*: delete, move, place and start renders. Renders run asynchronously; when one finishes, its result goes to wherever the equation is /by then/.
+3. *Reconcile*: match each element to the /record/ whose overlay is over it by now. A match is left alone. Records left over are deleted with their overlays, and elements left over get a new record: shown at once if their image is cached, compiled otherwise.
+4. *Finish*: compiles run asynchronously. When one finishes, its result is shown on the overlays of the records that wait for it, wherever those are /by then/.
 
 The point of this shape is that typing anywhere in a large document costs one tree-sitter pass and some hashing, and compiles only the equations whose cache key is new.
 
@@ -30,7 +29,7 @@ Everything lives in =typst-overlay.el=, divided by =;; heading= comments, in pip
 User options (=defcustom=) and faces. Nothing here holds state.
 
 *** =;; constants / buffer-local state=
-The buffer-local variables are all of the mode's state: =typst-overlay--snapshot= (last snapshot), =typst-overlay--registry= (what is on screen), =typst-overlay--artifact-cache= (what is on disk), the compile queue and its counters, and =typst-overlay--session=.
+The buffer-local variables are all of the mode's state: =typst-overlay--records= (what is on screen), =typst-overlay--artifact-cache= (what is on disk), the compile queue and its counters, and =typst-overlay--session=.
 
 *** =;; analyzer=
 =typst-overlay--analyzer= is the one place where buffer types differ. It returns a =typst-overlay-analysis= struct, and nothing downstream knows which mode the buffer is in.
@@ -43,32 +42,30 @@ The grammar does not recover well from broken math: one bad equation can make it
 *** =;; snapshot=
 =typst-overlay--make-snapshot= pairs each math node with its prelude (=typst-overlay--collect-prelude-code-nodes=: code before it, in scope) and builds a =typst-overlay-element=.
 
-The cache key (=typst-overlay--make-element=) is the element's identity. It hashes the equation text, its prelude, the contents of the files that prelude imports, =typst-overlay-extra-prelude=, the font options, the version of typst (=typst-overlay--typst-version=) and =typst-overlay--render-version=, which stands for typst-overlay's own way of compiling. Two equations with the same key render to the same image, wherever and in whichever buffer they are.
+The cache key (=typst-overlay--make-element=) identifies the element's image. It hashes the equation text, its prelude, the contents of the files that prelude imports, =typst-overlay-extra-prelude=, the font options, the version of typst (=typst-overlay--typst-version=) and =typst-overlay--render-version=, which stands for typst-overlay's own way of compiling. Two equations with the same key render to the same image, wherever and in whichever buffer they are.
 
-*** =;; differ=
-=typst-overlay--diff-snapshots= matches elements by cache key, with a queue per key so repeated equations (=$x$= many times) pair up in order. Position only decides =unchanged= versus =moved=.
+*** =;; reconcile=
+A =typst-overlay-record= is one equation in the buffer: its element, its state (=unstarted=, =compiling=, =visible=, =failed=) and its overlay. It gets the overlay when it is made, before there is anything to show, and keeps it until the equation changes. Emacs moves overlays with the text, so the overlay is the record's identity: there is no table of positions to keep up to date.
 
-*** =;; planer=
-=typst-overlay--plan-render= turns the diff into a =typst-overlay-render-plan= of delete, move, place and render ops. A move op keeps the error overlay of a failed equation that only moved. It reads the registry and artifact cache and changes neither.
+=typst-overlay--match-records= matches the snapshot's elements to records. A record is an element's if its overlay covers exactly that element and the cache keys are equal (=typst-overlay--record-current-p=). Repeated equations (=$x$= many times) therefore each keep their own overlay. An equation that was cut and pasted has lost its overlay, so it gets a new record, and its image from the cache.
 
-- An /artifact/ is a cache key plus the path of its SVG.
-- The /registry/ maps an occurrence, its =(BEG . END)=, to a =typst-overlay-record=: the element, its overlay, its artifact, a state (=rendering=, =visible=, =stale=, =failed=, =unstarted=) and a generation.
+=typst-overlay--reconcile= carries out the result. For new records only, it looks for an /artifact/, a cache key plus the path of its SVG, in the artifact cache, and compiles those that have none.
 
 *** =;; render=
-=typst-overlay--apply-render-plan= carries out the plan and is where Emacs overlays are made and deleted. Also here:
+=typst-overlay--make-record= makes a record's overlay, and =typst-overlay--show-image= puts an image on it. An overlay has the property =typst-overlay= only while it shows an image, and =typst-overlay-error= only for a failed equation; the code for point, previews, resizing, ElDoc and Flymake looks for those, and so ignores equations still compiling. Also here:
 
 - *Point inside an equation.* =typst-overlay--post-command-update= hides the overlay at point, so the source shows, and shows it again when point leaves. =typst-overlay--update-preview= draws the image beside, or below, the equation being edited.
-- *Edits.* An overlay's =modification-hooks= (=typst-overlay--invalidate-overlay=) delete it as soon as its text changes and mark its record =stale=. The next refresh compiles it again.
+- *Edits.* An overlay's =modification-hooks= (=typst-overlay--invalidate-overlay=) delete it as soon as its text changes, so its record no longer matches anything and the next refresh makes a new one. They are only set once there is a result: while compiling, the overlay stays, and the text is compared at the end instead.
 - *Images.* =typst-overlay--read-svg= replaces the black in the SVG with =currentColor=, so equations take the color of the text and follow the theme without being compiled again. =typst-overlay--create-image= sizes them in ems, so they follow the font size. =typst-overlay--image-ascent= puts inline equations on the baseline, using a depth the compile writes into the SVG.
 
 *** =;; batch compile=
-Starting =typst= costs far more than compiling an equation, so =typst-overlay--start-renders= groups equations by cache key into jobs, and spreads the jobs evenly over at most =typst-overlay-max-active-compiles= processes. Each process compiles a single document (=typst-overlay--batch-source=), with one page per job, written to one SVG per page. Each job is its own =#[...]= block, so one equation's prelude does not leak into the next.
+Starting =typst= costs far more than compiling an equation, so =typst-overlay--start-renders= groups records by cache key into jobs, and spreads the jobs evenly over at most =typst-overlay-max-active-compiles= processes. Each process compiles a single document (=typst-overlay--batch-source=), with one page per job, written to one SVG per page. Each job is its own =#[...]= block, so one equation's prelude does not leak into the next.
 
 When a batch fails, typst reports only its first error and writes no pages. =typst-overlay--finish-batch= works out from the error's line which job failed, or which prelude (failing every job that shares it), and compiles the rest again. An error it cannot trace falls back to compiling each job on its own. A batch that cannot even start, because typst is gone from =PATH= or the cache folder cannot be written, frees its compile slot at once (=typst-overlay--batch-not-started=). Its equations show why, in state =unstarted=, and unlike those typst failed to compile they are tried again at every refresh, so they render once typst can start.
 
 An error on a line of a job's prelude could be either: typst reports a bad call of a function, as in =$#f("a")$=, in the function's body. So the document evaluates each prelude on its own first (=typst-overlay--prelude-check=), before the first job that uses it. An error in that check fails every job sharing the prelude; an error in a job's block fails that job alone.
 
-Results are placed by =typst-overlay--finish-job=. Each job carries markers for its equations, made when the compile started, so the result lands where the equation is now. If the equation's text changed in the meantime, the image is cached but not shown.
+Results are placed by =typst-overlay--finish-job=. Each job points at the records waiting for it, whose overlays have followed any edits, so the result lands where the equation is now. If the equation's text changed in the meantime, or a refresh deleted the record's overlay, the image is cached but not shown.
 
 *** =;; flymake=
 =typst-overlay-flymake= reports failed equations, read off their error overlays. Compiles finish after Flymake has asked, so =typst-overlay--flymake-report= reports again each time a batch finishes.
@@ -85,14 +82,14 @@ The tests are table-driven. Detection tables pair an input with the equations th
 ** Invariants
 - *The analyzer is the only mode-specific code.* Org and Typst buffers differ only in how math and code nodes are found. If you find yourself checking the major mode further down, the difference belongs in the analysis instead.
 - *The cache key decides everything.* If something changes an equation's image, it must be in the cache key; if not, cached images go stale silently. Changes to how equations are compiled bump =typst-overlay--render-version=.
-- *Diff and plan do not touch the buffer or the disk*, apart from checking that an SVG still exists. Only apply and the compile callbacks create equation overlays.
-- *Async results never trust positions.* A result is checked against its record's generation (a later refresh supersedes it), against =typst-overlay--session= (the mode was turned off in the meantime), and against its markers and text (the equation moved or changed).
+- *An overlay belongs to one record, for as long as either lives.* Only =typst-overlay--make-record= creates equation overlays. A deleted overlay is how a record says it is outdated, to a later refresh and to a compile that finishes late.
+- *Async results never trust positions.* A result is checked against =typst-overlay--session= (the mode was turned off in the meantime), and then against each record's overlay and the text under it (a later refresh dropped the equation, or it was edited).
 - *Never write next to the user's files.* All output goes under =typst-overlay-cache-directory=, and compiles run in a temporary folder there. Pruning only touches files and folders named the way the cache names them.
-- *Every refresh reads the whole buffer.* It widens first, since otherwise equations outside the narrowing would lose their overlays. There is no incremental analysis; the tree-sitter pass is cheap, and the diff is what keeps refreshes small.
+- *Every refresh reads the whole buffer.* It widens first, since otherwise equations outside the narrowing would lose their overlays. There is no incremental analysis; the tree-sitter pass is cheap, and reconciling is what keeps refreshes small.
 - *No code from the buffer runs in Emacs.* The only code that runs is Typst, in the =typst= process. That is why the Flymake backend is marked =flymake-always-safe=.
 
 ** Cross-cutting concerns
-*Performance.* The hot path is a refresh after one keystroke in a large document: every equation after the edit has moved. The code avoids work per equation there. It compares an overlay's position before checking the disk (=typst-overlay--artifact-reusable-p=), keeps an overlay that already shows the right image where the equation now is (=typst-overlay--overlay-shows-p=), hashes each shared prelude once (=typst-overlay--prelude-table=), reuses hidden parse buffers instead of =treesit-parse-string=, and in org buffers parses each equation's line before the rest of its paragraph, since a table is one long paragraph (=typst-overlay--analyze-org=). Comments mark these spots; keep them in mind when touching that code.
+*Performance.* The hot path is a refresh after one keystroke in a large document: every equation after the edit has moved. The code avoids work per equation there. It leaves equations alone whose overlay moved with them, and checks the disk only for new ones (=typst-overlay--reconcile=), hashes each shared prelude once (=typst-overlay--prelude-table=), reuses hidden parse buffers instead of =treesit-parse-string=, and in org buffers parses each equation's line before the rest of its paragraph, since a table is one long paragraph (=typst-overlay--analyze-org=). Comments mark these spots; keep them in mind when touching that code.
 
 *Imports.* typst reads the batch from stdin, with the project root as its root, so relative =#import= paths are rewritten from the buffer's folder to the root (=typst-overlay--root-paths=). Imported files are hashed into the cache key, so editing one renders its users again. Cache folders are per source folder because the same relative import can name different files in different folders.
 
