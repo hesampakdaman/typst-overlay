@@ -183,6 +183,9 @@ The case name is part of the compared value so failures show it."
     ("top-level and block #let"
      "#let a = 1\n#box[#let b = 2\n$a + b$]"
      (("$a + b$" "#let a = 1\n\n#let b = 2")))
+    ("#include draws the file, and defines nothing"
+     "#import \"n.typ\": *\n#include \"part.typ\"\n$x$"
+     (("$x$" "#import \"n.typ\": *")))
     ("calls named like a keyword are not preludes"
      "#let lettuce = 1\n#lettuce\n#importance\n#include-me\n$x$"
      (("$x$" "#let lettuce = 1"))))
@@ -220,8 +223,8 @@ The case name is part of the compared value so failures show it."
     ("blocks add up, in any case"
      "#+begin_export typst\n#let a = 1\n#+end_export\n\n$a$\n\n#+BEGIN_EXPORT typst\n#import \"n.typ\": *\n#+END_EXPORT\n\n$a$"
      (("$a$" "#let a = 1") ("$a$" "#let a = 1\n\n#import \"n.typ\": *")))
-    ("only #let, #import and #include, at top level"
-     "#+begin_export typst\n#set text(red)\n#box[#let s = 2]\n#let k = 1\n#+end_export\n\n$k$"
+    ("only #let and #import, at top level"
+     "#+begin_export typst\n#set text(red)\n#include \"part.typ\"\n#box[#let s = 2]\n#let k = 1\n#+end_export\n\n$k$"
      (("$k$" "#let k = 1")))
     ("other blocks are not preludes"
      "#+begin_src typst\n#let k = 1\n#+end_src\n\n#+begin_export latex\n#let k = 1\n#+end_export\n\n$k$"
