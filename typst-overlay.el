@@ -755,7 +755,6 @@ Preludes come from Typst export blocks, see
   beg
   end
   text
-  text-hash
   prelude-text
   prelude-hash
   cache-key)
@@ -790,10 +789,10 @@ PRELUDES, if non-nil, is a hash table from `typst-overlay--prelude-table'
 that keeps each prelude's text and hash, so a prelude shared by many
 math nodes is built and hashed once."
   (pcase-let* ((preludes (or preludes (typst-overlay--prelude-table)))
-               (text-hash (typst-overlay-math-node-text-hash math-node))
                (`(,prelude-text . ,prelude-hash)
                 (typst-overlay--prelude prelude-code-nodes preludes))
-               (cache-key (md5 (concat text-hash prelude-hash
+               (cache-key (md5 (concat (typst-overlay-math-node-text-hash math-node)
+                                       prelude-hash
                                        (md5 (concat typst-overlay-extra-prelude
                                                     (typst-overlay--imports-hash
                                                      typst-overlay-extra-prelude
@@ -810,7 +809,6 @@ math nodes is built and hashed once."
      :beg (typst-overlay-math-node-beg math-node)
      :end (typst-overlay-math-node-end math-node)
      :text (typst-overlay-math-node-text math-node)
-     :text-hash text-hash
      :prelude-text prelude-text
      :prelude-hash prelude-hash
      :cache-key cache-key)))
@@ -885,9 +883,6 @@ Relative #import paths are from there."
   "Return the full prelude source for CODE-NODES."
   (mapconcat #'typst-overlay-code-node-text code-nodes "\n\n"))
 
-(cl-defstruct typst-overlay-snapshot
-  elements)      ;; ordered list of typst-overlay-element
-
 (defun typst-overlay--collect-prelude-code-nodes (math-node code-nodes)
   "Return the CODE-NODES that are in MATH-NODE's prelude.
 CODE-NODES are those that satisfy `typst-overlay--prelude-code-node-p'.
@@ -936,8 +931,8 @@ would be drawn next to every display equation."
         (and (string-match "\\`[ \t\n]*#set[ \t\n]+math\\.\\([[:alnum:]_-]+\\)" text)
              (not (equal (match-string 1 text) "equation"))))))
 
-(defun typst-overlay--make-snapshot (analysis)
-  "Return a `typst-overlay-snapshot' built from ANALYSIS.
+(defun typst-overlay--snapshot (analysis)
+  "Return the elements for ANALYSIS, in document order.
 Each math node becomes an element paired with its prelude code."
   (let* ((code-nodes (typst-overlay-analysis-code-nodes analysis))
          (math-nodes (typst-overlay-analysis-math-nodes analysis))
@@ -954,7 +949,7 @@ Each math node becomes an element paired with its prelude code."
               (typst-overlay--make-element
                math-node prelude-nodes preludes)))
         (push element elements)))
-    (make-typst-overlay-snapshot :elements (nreverse elements))))
+    (nreverse elements)))
 
 ;; reconcile
 (cl-defstruct typst-overlay-artifact
@@ -2016,7 +2011,7 @@ source is shown until they are compiled."
     (widen)
     (let ((analysis (funcall typst-overlay--analyzer)))
       (typst-overlay--reconcile
-       (typst-overlay-snapshot-elements (typst-overlay--make-snapshot analysis))
+       (typst-overlay--snapshot analysis)
        typst-overlay--artifact-cache
        (typst-overlay-analysis-unfinished analysis))))
   (typst-overlay--flymake-report)
