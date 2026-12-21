@@ -1380,17 +1380,20 @@ This holds whether Eglot starts before or after the mode."
                    (md5 (concat "!" (make-string 120 ?a) "!"))))))
 
 (ert-deftest typst-overlay-test-prune-cache ()
-  "Images not used for a while are deleted, and nothing else is."
+  "Images not used for a while and leftover compile folders are deleted.
+Nothing else is."
   (let* ((typst-overlay-cache-directory
           (file-name-as-directory (make-temp-file "typst-overlay-test-" t)))
          (typst-overlay-cache-max-age 30)
          (old (time-subtract nil (days-to-time 31)))
          (key (md5 "x")))
-    (cl-flet ((make (path &optional time)
+    (cl-flet ((make (path &optional time folder-time)
                 (let ((file (expand-file-name path typst-overlay-cache-directory)))
                   (make-directory (file-name-directory file) t)
                   (write-region "" nil file)
-                  (when time (set-file-times file time))))
+                  (when time (set-file-times file time))
+                  (when folder-time
+                    (set-file-times (file-name-directory file) folder-time))))
               (exists (path)
                 (file-exists-p (expand-file-name path typst-overlay-cache-directory))))
       (unwind-protect
@@ -1400,6 +1403,14 @@ This holds whether Eglot starts before or after the mode."
             (make (concat "!b!/" (md5 "y") ".svg"))
             (make "!c!/notes.svg" old)
             (make (concat "other/" key ".svg") old)
+            ;; Compile folders, last changed so many hours ago.
+            (let ((day-old (time-subtract nil (* 25 60 60)))
+                  (recent (time-subtract nil (* 23 60 60))))
+              (make "!left!/batch-aB3xY9/1.svg" nil day-old)
+              (make "!used!/batch-aB3xY9/1.svg" old recent)
+              (make "!used!/batch-notes/1.svg" old old)
+              (make "!used!/batch-File00" old)
+              (make "other/batch-aB3xY9/1.svg" old old))
             (make-directory (expand-file-name "!empty!" typst-overlay-cache-directory))
             (make-directory (expand-file-name "empty" typst-overlay-cache-directory))
             (typst-overlay--prune-cache)
@@ -1407,11 +1418,17 @@ This holds whether Eglot starts before or after the mode."
             (should-not (exists "!a!"))
             (should-not (exists (concat "!b!/" key ".svg")))
             (should-not (exists "!empty!"))
+            ;; So are compile folders that can no longer be in use.
+            (should-not (exists "!left!"))
+            (should (exists "!used!/batch-aB3xY9/1.svg"))
             ;; Recent images are kept, as is anything not named as the
             ;; cache names it.
             (should (exists (concat "!b!/" (md5 "y") ".svg")))
             (should (exists "!c!/notes.svg"))
             (should (exists (concat "other/" key ".svg")))
+            (should (exists "!used!/batch-notes/1.svg"))
+            (should (exists "!used!/batch-File00"))
+            (should (exists "other/batch-aB3xY9/1.svg"))
             (should (exists "empty"))
             ;; Never, if turned off.
             (make (concat "!a!/" key ".svg") old)

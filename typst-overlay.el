@@ -1807,6 +1807,9 @@ left as it is."
 (defconst typst-overlay--cache-image-regexp "\\`[0-9a-f]\\{32\\}\\.svg\\'"
   "Regexp matching the name of a cached image, its cache key.")
 
+(defconst typst-overlay--batch-folder-regexp "\\`batch-[a-zA-Z0-9]\\{6\\}\\'"
+  "Regexp matching the name of a folder made by `typst-overlay--run-batch'.")
+
 (defvar typst-overlay--last-prune nil
   "When the cache was last pruned, or nil if not yet this session.")
 
@@ -1820,13 +1823,16 @@ left as it is."
 
 (defun typst-overlay--prune-cache ()
   "Delete the cached images not used in `typst-overlay-cache-max-age' days.
-Cache folders left empty are deleted too.  Only files and folders
-named as the cache names them are touched, so nothing else in
-`typst-overlay-cache-directory' is deleted, whatever it is set to.
+Compile folders last changed more than a day ago are deleted too, as
+Emacs must have exited before typst finished, and then cache folders
+left empty.  Only files and folders named as the cache names them are
+touched, so nothing else in `typst-overlay-cache-directory' is
+deleted, whatever it is set to.
 Folders that cannot be written to are left as they are."
   (when (and typst-overlay-cache-max-age
              (file-directory-p typst-overlay-cache-directory))
-    (let ((limit (time-subtract nil (days-to-time typst-overlay-cache-max-age))))
+    (let ((limit (time-subtract nil (days-to-time typst-overlay-cache-max-age)))
+          (batch-limit (time-subtract nil (days-to-time 1))))
       (dolist (folder (directory-files typst-overlay-cache-directory t
                                        "\\`\\(?:!\\|[0-9a-f]\\{32\\}\\'\\)"))
         (when (and (file-directory-p folder) (file-writable-p folder))
@@ -1834,6 +1840,14 @@ Folders that cannot be written to are left as they are."
             (when (time-less-p (file-attribute-modification-time (file-attributes file))
                                limit)
               (delete-file file)))
+          (dolist (dir (directory-files folder t typst-overlay--batch-folder-regexp))
+            (let ((attributes (file-attributes dir)))
+              ;; A folder itself, not a file or a link to one.
+              (when (and (eq (file-attribute-type attributes) t)
+                         (file-writable-p dir)
+                         (time-less-p (file-attribute-modification-time attributes)
+                                      batch-limit))
+                (delete-directory dir t))))
           (when (and (directory-empty-p folder)
                      (file-writable-p typst-overlay-cache-directory))
             (delete-directory folder)))))))

@@ -71,7 +71,7 @@ Results are placed by =typst-overlay--finish-job=. Each job points at the record
 =typst-overlay-flymake= reports failed equations, read off their error overlays. Compiles finish after Flymake has asked, so =typst-overlay--flymake-report= reports again each time a batch finishes.
 
 *** Cache (=typst-overlay--cache-dir= and around)
-SVGs are stored as =<cache-key>.svg= in a folder per source folder under =typst-overlay-cache-directory=. The artifact cache is filled from that folder when the mode starts. Images shown are touched once per session (=typst-overlay--mark-used=), and =typst-overlay--prune-cache= deletes the ones that haven't been shown for a while.
+SVGs are stored as =<cache-key>.svg= in a folder per source folder under =typst-overlay-cache-directory=. The artifact cache is filled from that folder when the mode starts. Images shown are touched once per session (=typst-overlay--mark-used=), and =typst-overlay--prune-cache= deletes the ones that haven't been shown for a while. It also deletes the =batch-*= folders of compiles that never finished because Emacs exited, once they are a day old.
 
 *** =;; loop= and =;; mode=
 =typst-overlay-refresh= runs the pipeline above. It is called when the mode starts, by an idle timer after edits (=typst-overlay--schedule-refresh=), or by hand. =typst-overlay--enable= and =typst-overlay--disable= set up and remove the hooks.
