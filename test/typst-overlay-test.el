@@ -1463,6 +1463,25 @@ This holds whether Eglot starts before or after the mode."
     (should (equal typst-overlay-version header))
     (should (equal (typst-overlay-version) header))))
 
+(ert-deftest typst-overlay-test-safe-extra-prelude ()
+  "A string is safe as `typst-overlay-extra-prelude' in .dir-locals.el.
+Also before the package is loaded, so the autoloads must say so."
+  (let* ((dir (make-temp-file "typst-overlay-test-" t))
+         (autoloads (expand-file-name "autoloads.el" dir))
+         (check (lambda ()
+                  (list (safe-local-variable-p 'typst-overlay-extra-prelude "#let k = 1")
+                        (safe-local-variable-p 'typst-overlay-extra-prelude '(k))))))
+    (unwind-protect
+        (progn
+          (should (equal (funcall check) '(t nil)))
+          (copy-file (locate-library "typst-overlay.el") (file-name-as-directory dir))
+          (let ((inhibit-message t))
+            (loaddefs-generate dir autoloads))
+          (cl-letf (((get 'typst-overlay-extra-prelude 'safe-local-variable) nil))
+            (load autoloads nil t)
+            (should (equal (funcall check) '(t nil)))))
+      (delete-directory dir t))))
+
 (ert-deftest typst-overlay-test-eldoc-org ()
   "ElDoc is turned on in org buffers, which have no ElDoc function."
   (skip-unless (treesit-language-available-p 'typst))

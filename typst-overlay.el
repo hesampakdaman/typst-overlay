@@ -128,6 +128,11 @@ compiling its share in one batch.  A value below 1 counts as 1."
   :type 'string
   :group 'typst-overlay)
 
+;; It runs only in the typst process, as the document's own code does.
+;; Autoloaded, as .dir-locals.el is read before the package is loaded.
+;;;###autoload
+(put 'typst-overlay-extra-prelude 'safe-local-variable #'stringp)
+
 (defcustom typst-overlay-idle-refresh-delay 0.25
   "Seconds Emacs must be idle after an edit before overlays refresh.
 So equations are rendered again shortly after you stop typing.  If
