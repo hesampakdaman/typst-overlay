@@ -884,6 +884,15 @@ refresh, so the equation is rendered once typst can start."
      ("$b$") ("$a$" "$b$"))
     ("failed and unchanged: not retried"
      "$a$ and $BAD$" () () ("$a$" "$BAD$ failed"))
+    ("failed, then text typed above: not retried"
+     "$a$ and $BAD$" ((insert 1 "New. ") refresh run (insert 1 "More. "))
+     () ("$a$" "$BAD$ failed"))
+    ("failed, moved, then fixed: its error is gone"
+     "$a$ and $BAD$" ((insert 1 "New. ") refresh (replace "$BAD$" "$c$"))
+     ("$c$") ("$a$" "$c$"))
+    ("failed, cut and pasted before the other: retried"
+     "$a$ and $BAD$" ((replace "$a$ and $BAD$" "$BAD$ and $a$"))
+     ("$BAD$") ("$BAD$ failed" "$a$"))
     ("forced refresh: everything compiled again, failures too"
      "$a$ and $BAD$" (force) ("$a$" "$BAD$") ("$a$" "$BAD$ failed"))
     ("failed, edited and restored: retried"
