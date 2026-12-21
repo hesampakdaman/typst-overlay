@@ -36,17 +36,11 @@ jobs:
       - name: Check grammar loads
         run: emacs --batch -Q --eval "(unless (treesit-language-available-p 'typst) (kill-emacs 1))"
 
+      # Pinned to a commit, as a tag can be moved to other code.
       - name: Install Typst
-        env:
-          TYPST_VERSION: '0.15.1'
-          TYPST_SHA256: a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c
-        run: |
-          name=typst-x86_64-unknown-linux-musl
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/typst.tar.xz" \
-            "https://github.com/typst/typst/releases/download/v$TYPST_VERSION/$name.tar.xz"
-          echo "$TYPST_SHA256  $RUNNER_TEMP/typst.tar.xz" | sha256sum --check
-          tar -xJf "$RUNNER_TEMP/typst.tar.xz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+        uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597 # v5.3.3
+        with:
+          typst-version: '0.15.1'
 
       # Fail instead of silently skipping the end-to-end test.
       - name: Check Emacs finds typst
