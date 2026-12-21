@@ -187,8 +187,23 @@ The case name is part of the compared value so failures show it."
      "#import \"n.typ\": *\n#include \"part.typ\"\n$x$"
      (("$x$" "#import \"n.typ\": *")))
     ("calls named like a keyword are not preludes"
-     "#let lettuce = 1\n#lettuce\n#importance\n#include-me\n$x$"
-     (("$x$" "#let lettuce = 1"))))
+     "#let lettuce = 1\n#lettuce\n#importance\n#include-me\n$lettuce$"
+     (("$lettuce$" "#let lettuce = 1")))
+    ("only the #let an equation names"
+     "#let k = 1\n#let f(x) = $#x$\n#let K = 2\n$k$ $f(1)$ $x$"
+     (("$k$" "#let k = 1") ("$f(1)$" "#let f(x) = $#x$") ("$x$" "")))
+    ("#let named by another that is used"
+     "#let a = 1\n#let b = 2\n#let c = a\n#let d = c\n$d$"
+     (("$d$" "#let a = 1\n\n#let c = a\n\n#let d = c")))
+    ("a #let sees only those before it"
+     "#let a = 1\n#let c = a\n#let a = 2\n$c$"
+     (("$c$" "#let a = 1\n\n#let c = a")))
+    ("a name next to _ or - in math"
+     "#let norm = 1\n$f_norm$ $norm-x$"
+     (("$f_norm$" "#let norm = 1") ("$norm-x$" "#let norm = 1")))
+    ("code whose names are not known is kept, with what it names"
+     "#let p = \"n.typ\"\n#let q = 1\n#let r = 2\n#let s = 3\n#import p: *\n#let (a, b) = (q, 2)\n#let _ = r\n$x$"
+     (("$x$" "#let p = \"n.typ\"\n\n#let q = 1\n\n#let r = 2\n\n#import p: *\n\n#let (a, b) = (q, 2)\n\n#let _ = r"))))
   "Prelude cases: (NAME INPUT ((EQUATION PRELUDE) ...)).")
 
 (defun typst-overlay-test--run-prelude-cases (setup cases)
@@ -208,7 +223,7 @@ The case name is part of the compared value so failures show it."
                                        (typst-overlay-snapshot-elements snapshot))))))))))
 
 (ert-deftest typst-overlay-test-typst-prelude ()
-  "Each equation gets the #let code in scope before it as its prelude."
+  "Each equation gets the code in scope before it that it needs as its prelude."
   (skip-unless (treesit-language-available-p 'typst))
   (typst-overlay-test--run-prelude-cases #'typst-overlay-test--setup-typst
                                          typst-overlay-test--prelude-cases))
@@ -921,6 +936,14 @@ refresh, so the equation is rendered once typst can start."
      "$a$ and $b$" ((replace "$b$" "$c$") refresh (replace "$c$" "$d$") refresh
                     run-newest-first)
      ("$c$" "$d$") ("$a$" "$d$"))
+    ("definition typed above, not used: nothing compiled"
+     "#+begin_export typst\n#let k = 1\n#+end_export\n\n$a$ and $k$"
+     ((replace "1\n" "1\n#let f(x) =\n") refresh run
+      (replace "f(x) =" "f(x) = BAD"))
+     () ("$a$" "$k$"))
+    ("definition edited: only the equations using it compiled"
+     "#+begin_export typst\n#let k = 1\n#+end_export\n\n$a$ and $k$"
+     ((replace "k = 1" "k = 2")) ("$k$") ("$a$" "$k$"))
     ("edited while failing, results out of order: outdated failure dropped"
      "$a$ and $b$" ((replace "$b$" "$BAD$") refresh (replace "$BAD$" "$BAE$") refresh
                     run-newest-first)
@@ -1807,12 +1830,12 @@ HEIGHT is the image's height in points, including its 1pt margins.")
      "Text $a$, $\"oops$ and $b$."
      (3 2)
      (("$a$" . inline) ("$\"oops$" . "unclosed string") ("$b$" . inline)))
-    ("broken prelude: fails the equations after it, all at once"
-     "Text $a$.\n\n#+begin_export typst\n#let v = nope\n#+end_export\n\nText $b$ and $c$."
+    ("broken prelude: fails the equations using it, all at once"
+     "#+begin_export typst\n#let v = nope\n#+end_export\n\nText $a$, $v$ and $v^2$."
      (3 1)
      (("$a$" . inline)
-      ("$b$" . "unknown variable: nope")
-      ("$c$" . "unknown variable: nope"))))
+      ("$v$" . "unknown variable: nope")
+      ("$v^2$" . "unknown variable: nope"))))
   "End-to-end cases: (NAME TEXT BATCHES SHOWN).
 BATCHES lists the page counts of the compiles, with one allowed at a
 time.  An error that is not traced to its equations shows there: each

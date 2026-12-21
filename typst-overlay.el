@@ -238,17 +238,33 @@ Should return a `typst-overlay-analysis' struct.")
   beg
   end
   text
+  name    ;; what it defines, if it is a #let of a single name, or nil
   scope)  ;; (BEG . END) of the content block it is in, or nil at top level
+
+(defun typst-overlay--let-name (text)
+  "Return the name that the code TEXT defines with #let, or nil.
+It is nil for code that is no #let, and for one whose names are not
+known, such as #let (a, b) = ..., or that defines none, #let _ = ....
+
+A name in a script Emacs does not take for letters may be cut short.
+As names are looked for as substrings, see
+`typst-overlay--collect-prelude-code-nodes', it is still found."
+  (when (string-match "\\`[ \t\n]*#let[ \t\n]+\\([[:alpha:]_][[:alnum:]_-]*\\)" text)
+    (let ((name (match-string 1 text)))
+      (unless (equal name "_")
+        name))))
 
 (defun typst-overlay--make-code-node (node &optional scope)
   "Return a `typst-overlay-code-node' for the tree-sitter NODE.
 SCOPE is the tree-sitter `content' node NODE is in, if any."
-  (let ((beg (treesit-node-start node))
-        (end (treesit-node-end node)))
+  (let* ((beg (treesit-node-start node))
+         (end (treesit-node-end node))
+         (text (buffer-substring-no-properties beg end)))
     (make-typst-overlay-code-node
      :beg beg
      :end end
-     :text (buffer-substring-no-properties beg end)
+     :text text
+     :name (typst-overlay--let-name text)
      :scope (and scope (cons (treesit-node-start scope)
                              (treesit-node-end scope))))))
 
@@ -617,8 +633,8 @@ Search from point."
 Those are written between #+begin_export typst and #+end_export.
 Each block's contents are parsed with the Typst tree-sitter grammar,
 and their code nodes placed where they are in the buffer, so an
-equation gets the #let and #import code of the blocks before it as
-its prelude, as in a Typst file."
+equation gets the #let and #import code it needs of the blocks before
+it as its prelude, as in a Typst file."
   (let ((case-fold-search t)
         code-nodes)
     (save-excursion
@@ -841,18 +857,33 @@ Relative #import paths are from there."
   "Return the CODE-NODES that are in MATH-NODE's prelude.
 CODE-NODES are those that satisfy `typst-overlay--prelude-code-node-p'.
 One contributes to the prelude if:
-- it appears before the math node in the buffer, and
-- the math node is within its scope, if it has one.
+- it appears before the math node in the buffer,
+- the math node is within its scope, if it has one, and
+- the math node uses the name it defines, directly or through other
+  code in the prelude, or its names are not known, as for #import.
+
+So editing a definition compiles only the equations using it.  A name
+counts as used wherever its text occurs, even in a longer name: in
+math, $f_norm$ and $norm-x$ both use `norm'.  That may keep code that
+is not needed, but never leaves out code that is.
 
 The result is returned in document order."
-  (let ((math-beg (typst-overlay-math-node-beg math-node))
-        result)
-    (dolist (code-node code-nodes)
+  (let* ((math-beg (typst-overlay-math-node-beg math-node))
+         (texts (list (typst-overlay-math-node-text math-node)))
+         result)
+    ;; From last to first, as code only sees the definitions before it.
+    (dolist (code-node (reverse code-nodes))
       (when (and (< (typst-overlay-code-node-beg code-node) math-beg)
                  (let ((scope (typst-overlay-code-node-scope code-node)))
-                   (or (null scope) (< math-beg (cdr scope)))))
+                   (or (null scope) (< math-beg (cdr scope))))
+                 (let ((name (typst-overlay-code-node-name code-node)))
+                   (or (null name)
+                       ;; Not `seq-some', which is slow to call this often.
+                       (cl-loop for text in texts
+                                thereis (string-search name text)))))
+        (push (typst-overlay-code-node-text code-node) texts)
         (push code-node result)))
-    (nreverse result)))
+    result))
 
 (defun typst-overlay--prelude-code-node-p (code-node)
   "Return non-nil if CODE-NODE is a #let or #import.
