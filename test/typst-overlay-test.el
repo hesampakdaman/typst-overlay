@@ -1508,6 +1508,108 @@ HEIGHT is the image's height in points, including its 1pt margins.")
       (should (equal (list name expected)
                      (list name (typst-overlay--image-ascent svg height)))))))
 
+;;; End to end
+
+;; Unlike the other tests, these run the real typst, to notice when its
+;; SVG output or its diagnostics are no longer what the code expects.
+
+(defconst typst-overlay-test--end-to-end-cases
+  '(("inline and display"
+     "Text $x$ and $ y $."
+     (2)
+     (("$x$" . inline) ("$ y $" . display)))
+    ("broken equation: fails alone, the rest is compiled again"
+     "Text $a$, $nope$ and $b$."
+     (3 2)
+     (("$a$" . inline) ("$nope$" . "unknown variable: nope") ("$b$" . inline)))
+    ("syntax error: the innermost error is shown"
+     "Text $a$, $\"oops$ and $b$."
+     (3 2)
+     (("$a$" . inline) ("$\"oops$" . "unclosed string") ("$b$" . inline)))
+    ("broken prelude: fails the equations after it, all at once"
+     "Text $a$.\n\n#+begin_export typst\n#let v = nope\n#+end_export\n\nText $b$ and $c$."
+     (3 1)
+     (("$a$" . inline)
+      ("$b$" . "unknown variable: nope")
+      ("$c$" . "unknown variable: nope"))))
+  "End-to-end cases: (NAME TEXT BATCHES SHOWN).
+BATCHES lists the page counts of the compiles, with one allowed at a
+time.  An error that is not traced to its equations shows there: each
+equation is then compiled on its own, with the same result.
+SHOWN pairs each equation with what `typst-overlay-test--rendered'
+returns for it.")
+
+(defun typst-overlay-test--rendered (overlay)
+  "Describe what the equation OVERLAY shows.
+That is its error message, or `inline' or `display' for an image with
+everything the code reads from typst's SVG: black to replace, a height
+in points and, if inline, a depth.  Otherwise it is the image."
+  (or (overlay-get overlay 'typst-overlay-error)
+      (let* ((image (overlay-get overlay 'typst-overlay-image))
+             (props (cdr image))
+             (ascent (plist-get props :ascent)))
+        (cond
+         ((not (and (string-search "currentColor" (plist-get props :data))
+                    (plist-get props :height)))
+          image)
+         ((integerp ascent) 'inline)
+         ((eq ascent 'center) 'display)
+         (t image)))))
+
+(defun typst-overlay-test--wait-for-compiles ()
+  "Wait until the current buffer has no compiles left, or fail."
+  (let ((deadline (time-add nil 60)))
+    (while (or typst-overlay--compile-queue
+               (> typst-overlay--active-compiles 0))
+      (when (time-less-p deadline nil)
+        (ert-fail "Timed out waiting for typst"))
+      (accept-process-output nil 0.05))))
+
+(ert-deftest typst-overlay-test-end-to-end ()
+  "The real typst's images and errors are understood."
+  (skip-unless (treesit-language-available-p 'typst))
+  (skip-unless (executable-find "typst"))
+  (dolist (case typst-overlay-test--end-to-end-cases)
+    (pcase-let* ((`(,name ,text ,expected-batches ,expected-shown) case)
+                 (dir (make-temp-file "typst-overlay-test-" t))
+                 (typst-overlay-cache-directory (expand-file-name "cache/" dir))
+                 (typst-overlay-max-active-compiles 1)
+                 (typst-overlay-extra-prelude "")
+                 (batches nil)
+                 (compile-async (symbol-function 'typst-overlay--compile-async)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'typst-overlay--compile-async)
+                     (lambda (source &rest args)
+                       (push (typst-overlay-test--page-count source) batches)
+                       (apply compile-async source args)))
+                    ;; CI's Emacs may lack SVG support; no real image is needed.
+                    ((symbol-function 'image-type-available-p)
+                     (lambda (&rest _) t))
+                    ((symbol-function 'create-image)
+                     (lambda (data _type _data-p &rest props)
+                       (append (list 'image :type 'svg :data data) props))))
+            (with-temp-buffer
+              (setq buffer-file-name (expand-file-name "test.org" dir))
+              (insert text)
+              (org-mode)
+              (typst-overlay-mode 1)
+              (typst-overlay-test--wait-for-compiles)
+              (should (equal
+                       (list name expected-batches expected-shown)
+                       (list name (nreverse batches)
+                             (mapcar
+                              (lambda (overlay)
+                                (cons (buffer-substring-no-properties
+                                       (overlay-start overlay) (overlay-end overlay))
+                                      (typst-overlay-test--rendered overlay)))
+                              (sort (append
+                                     (typst-overlay-test--overlay-list 'typst-overlay)
+                                     (typst-overlay-test--overlay-list 'typst-overlay-error))
+                                    (lambda (a b)
+                                      (< (overlay-start a) (overlay-start b))))))))
+              (set-buffer-modified-p nil)))
+        (delete-directory dir t)))))
+
 (provide 'typst-overlay-test)
 
 ;;; typst-overlay-test.el ends here

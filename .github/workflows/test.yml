@@ -36,6 +36,18 @@ jobs:
       - name: Check grammar loads
         run: emacs --batch -Q --eval "(unless (treesit-language-available-p 'typst) (kill-emacs 1))"
 
+      # Pinned to a commit, as a tag can be moved to other code.
+      - name: Install Typst
+        uses: typst-community/setup-typst@fbac17edf51dfb2f55acc53e0519c58fc4c9f597 # v5.3.3
+        with:
+          typst-version: '0.15.1'
+
+      # Fail instead of silently skipping the end-to-end test.
+      - name: Check Emacs finds typst
+        run: |
+          typst --version
+          emacs --batch -Q --eval "(unless (executable-find \"typst\") (kill-emacs 1))"
+
       - name: Byte-compile
         run: emacs --batch -Q -L . --eval "(setq byte-compile-error-on-warn t)" -f batch-byte-compile typst-overlay.el test/typst-overlay-test.el
 
