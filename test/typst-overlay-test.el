@@ -203,7 +203,16 @@ The case name is part of the compared value so failures show it."
      (("$f_norm$" "#let norm = 1") ("$norm-x$" "#let norm = 1")))
     ("code whose names are not known is kept, with what it names"
      "#let p = \"n.typ\"\n#let q = 1\n#let r = 2\n#let s = 3\n#import p: *\n#let (a, b) = (q, 2)\n#let _ = r\n$x$"
-     (("$x$" "#let p = \"n.typ\"\n\n#let q = 1\n\n#let r = 2\n\n#import p: *\n\n#let (a, b) = (q, 2)\n\n#let _ = r"))))
+     (("$x$" "#let p = \"n.typ\"\n\n#let q = 1\n\n#let r = 2\n\n#import p: *\n\n#let (a, b) = (q, 2)\n\n#let _ = r")))
+    ("#set rules for math, in order, with what they name"
+     "#let d = \"[\"\n#set math.mat(delim: d)\n#let k = 1\n#set math.vec(\n  delim: \"[\",\n)\n$k$"
+     (("$k$" "#let d = \"[\"\n\n#set math.mat(delim: d)\n\n#let k = 1\n\n#set math.vec(\n  delim: \"[\",\n)")))
+    ("#set does not leave its content block"
+     "#box[#set math.mat(delim: \"[\")\n$x$]\n$x$"
+     (("$x$" "#set math.mat(delim: \"[\")") ("$x$" "")))
+    ("other rules are not preludes"
+     "#set math.equation(numbering: \"(1)\")\n#set text(red)\n#show math.equation: set text(red)\n#set mathematics.mat(delim: \"[\")\n$x$"
+     (("$x$" ""))))
   "Prelude cases: (NAME INPUT ((EQUATION PRELUDE) ...)).")
 
 (defun typst-overlay-test--run-prelude-cases (setup cases)
@@ -238,9 +247,9 @@ The case name is part of the compared value so failures show it."
     ("blocks add up, in any case"
      "#+begin_export typst\n#let a = 1\n#+end_export\n\n$a$\n\n#+BEGIN_EXPORT typst\n#import \"n.typ\": *\n#+END_EXPORT\n\n$a$"
      (("$a$" "#let a = 1") ("$a$" "#let a = 1\n\n#import \"n.typ\": *")))
-    ("only #let and #import, at top level"
-     "#+begin_export typst\n#set text(red)\n#include \"part.typ\"\n#box[#let s = 2]\n#let k = 1\n#+end_export\n\n$k$"
-     (("$k$" "#let k = 1")))
+    ("only #let, #import and #set math, at top level"
+     "#+begin_export typst\n#set text(red)\n#set math.mat(delim: \"[\")\n#include \"part.typ\"\n#box[#let s = 2]\n#let k = 1\n#+end_export\n\n$k$"
+     (("$k$" "#set math.mat(delim: \"[\")\n\n#let k = 1")))
     ("other blocks are not preludes"
      "#+begin_src typst\n#let k = 1\n#+end_src\n\n#+begin_export latex\n#let k = 1\n#+end_export\n\n$k$"
      (("$k$" ""))))
