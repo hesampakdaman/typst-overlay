@@ -320,7 +320,7 @@ returned in document order."
                                  (treesit-node-end node)))
 
 (defun typst-overlay--collect-math-nodes (captures first-error)
-  "Collect math nodes that should be rendered (i.e. in content, not code).
+  "Collect math nodes that should be rendered.
 
 CAPTURES are those of `typst-overlay--query-nodes'.  Math at or after
 FIRST-ERROR is skipped.
@@ -332,11 +332,14 @@ math that is part of rendered content.
 For each math node, we walk up its parent chain:
 
 - If we encounter a `content` node first, we include it.
-- If we encounter a `code` node first, we exclude it.
+- If we encounter a `code` node first, we exclude it, unless the math
+  is an argument of a call written in markup, as in `#table($x$)':
+  then there are only `call`, `group` and `tagged` nodes in between.
 - If neither is found (unexpected/edge case), we include it by default.
 
 This effectively selects math expressions that belong to the document
-body rather than programmatic code.
+body rather than programmatic code, whose variables may have no value
+until it runs.
 
 Math in the body of a function or loop is excluded too, wherever it
 is, as in `n => [$d_#n$]' or `#for i in xs [$i$]': its variables only
@@ -359,21 +362,24 @@ Math nodes that appear after a parse error in the document are excluded."
       (let* ((node (cdr cap))
              (node-beg (treesit-node-start node))
              (parent (treesit-node-parent node))
+             (argument t)
              (include nil)
              (done nil))
         (when (and (>= node-beg outer-end)
                    (setq outer-end (treesit-node-end node))
                    (or (null first-error) (< node-beg first-error)))
           ;; Walk up to decide whether this math node lives in `content`
-          ;; (include) or inside `code` (exclude).
+          ;; or is an argument (include), or is in other `code` (exclude).
           (while (and parent (not done))
             (pcase (treesit-node-type parent)
               ("content"
                (setq include t)
                (setq done t))
               ("code"
-               (setq include nil)
-               (setq done t)))
+               (setq include argument)
+               (setq done t))
+              ((or "call" "group" "tagged"))
+              (_ (setq argument nil)))
             (setq parent (treesit-node-parent parent)))
           (when (and (or include (not done))
                      ;; Comparing with the few binders is much faster than

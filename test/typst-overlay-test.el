@@ -109,6 +109,13 @@ The case name is part of the compared value so failures show it."
     ("nested in content in math" "$ x #[where $y$] $ and $z$" ("$ x #[where $y$] $" "$z$"))
     ("content passed to a function" "#enum(enum.item[$x$])" ("$x$"))
     ("content bound by #let" "#let c = [$c$]" ("$c$"))
+    ("arguments of a call" "#table(columns: 2, $x$, $y$)" ("$x$" "$y$"))
+    ("arguments of a nested call"
+     "#table(columns: 2, table.header($a$, [$b$]), $x$)" ("$a$" "$b$" "$x$"))
+    ("display math as an argument" "#align(center, $ x $)" ("$ x $"))
+    ("argument beside a caption" "#figure($ x $, caption: [A $y$])" ("$ x $" "$y$"))
+    ("argument beside a call" "#grid(columns: 2, $x$, box($y$))" ("$x$" "$y$"))
+    ("named argument" "#figure([a], caption: $y$)" ("$y$"))
     ;; Broken equations are kept and the rest continues
     ("broken equation among sections"
      "= Intro\n\nFirst $a$ and $b^2$.\n\n= Methods\n\nBroken $frac(1, 2$ here.\n\nThen $c$.\n\n= Results\n\n$ sum_(i=1)^n i $\n"
@@ -137,6 +144,9 @@ The case name is part of the compared value so failures show it."
     ("dollars in a comment are not blamed"
      "= A\n\n// see $ \"x $ here\n\nBroken $frac(1, 2$.\n\nAfter $b$.\n"
      ("$frac(1, 2$" "$b$"))
+    ("broken equation as an argument"
+     "#table($a$, $frac(1, 2$)\n\nText $b$ and $c$.\n"
+     ("$a$" "$frac(1, 2$" "$b$" "$c$"))
     ;; The grammar takes the closing $ as the operand of a trailing
     ;; operator, and the math goes on to the next $.
     ("trailing subscript swallows the closing $"
@@ -157,7 +167,13 @@ The case name is part of the compared value so failures show it."
     ("in a function's code block" "#let f(y) = { [$y$] }" ())
     ("in a show rule's function" "#show heading: it => [$h$ #it]" ())
     ("in a for loop" "#for i in range(3) [$i$]" ())
-    ("in a while loop" "#while false [$w$]" ()))
+    ("in a while loop" "#while false [$w$]" ())
+    ("argument in a function defined with #let" "#let f(x) = table($x$)" ())
+    ("in a code block" "#{ let a = 1; $a$ }" ())
+    ("argument in a code block" "#{ let a = 1; box($a$) }" ())
+    ("argument in a for loop" "#for i in (1, 2) { box($i$) }" ())
+    ("argument in a show rule's function" "#show heading: it => box($h$)" ())
+    ("in a function passed to a method" "#(1, 2).map(n => $#n$)" ()))
   "Typst cases: (NAME INPUT EXPECTED).")
 
 (ert-deftest typst-overlay-test-typst-detection ()
