@@ -240,14 +240,14 @@ The case name is part of the compared value so failures show it."
       (with-temp-buffer
         (insert input)
         (funcall setup)
-        (let ((snapshot (typst-overlay--make-snapshot
+        (let ((elements (typst-overlay--snapshot
                          (funcall typst-overlay--analyzer))))
           (should (equal (list name expected)
                          (list name
                                (mapcar (lambda (element)
                                          (list (typst-overlay-element-text element)
                                                (typst-overlay-element-prelude-text element)))
-                                       (typst-overlay-snapshot-elements snapshot))))))))))
+                                       elements)))))))))
 
 (ert-deftest typst-overlay-test-typst-prelude ()
   "Each equation gets the code in scope before it that it needs as its prelude."
