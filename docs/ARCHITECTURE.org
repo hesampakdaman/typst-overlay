@@ -39,6 +39,8 @@ The buffer-local variables are all of the mode's state: =typst-overlay--records=
 
 The grammar does not recover well from broken math: one bad equation can make it give up on, or swallow, the rest of the document. =typst-overlay--repair-parse= handles this by copying the buffer, blanking out the broken equations with spaces (positions are kept), and parsing again. The blanked equations are still returned, so they get compiled and underlined with their real error.
 
+Text that is being typed cannot be repaired like that. An equation without its closing =$= yet takes the opening =$= of the next one, so everything after it is misread, and in Typst buffers an open call or string can hide every equation around it. The analyzers therefore also return the regions that are /unfinished/: the whole buffer if parse errors are left after the repair, and in org buffers each paragraph with a dollar sign left over. What to do about them is up to reconcile.
+
 *** =;; snapshot=
 =typst-overlay--make-snapshot= pairs each math node with its prelude (=typst-overlay--collect-prelude-code-nodes=: the =#let=, =#import= and =#set math= code before it, in scope, without the =#let= code it does not use) and builds a =typst-overlay-element=. Names are looked up as plain substrings, which can keep a definition too many but never miss one.
 
@@ -48,6 +50,8 @@ The cache key (=typst-overlay--make-element=) identifies the element's image. It
 A =typst-overlay-record= is one equation in the buffer: its element, its state (=unstarted=, =compiling=, =visible=, =failed=) and its overlay. It gets the overlay when it is made, before there is anything to show, and keeps it until the equation changes. Emacs moves overlays with the text, so the overlay is the record's identity: there is no table of positions to keep up to date.
 
 =typst-overlay--match-records= matches the snapshot's elements to records. A record is an element's if its overlay covers exactly that element and the cache keys are equal (=typst-overlay--record-current-p=). Repeated equations (=$x$= many times) therefore each keep their own overlay. An equation that was cut and pasted has lost its overlay, so it gets a new record, and its image from the cache.
+
+In unfinished regions, what was there before counts for more than the analysis (=typst-overlay--keep-known=). A record stays if it was found while the text around it was finished and its text is the same, and elements that overlap it are dropped. So typing an equation leaves the ones around it alone, and nothing between them is drawn as math. Records first found in an unfinished region get no such trust, since they may be misread themselves.
 
 =typst-overlay--reconcile= carries out the result. For new records only, it looks for an /artifact/, a cache key plus the path of its SVG, in the artifact cache, and compiles those that have none.
 
@@ -77,7 +81,7 @@ SVGs are stored as =<cache-key>.svg= in a folder per source folder under =typst-
 =typst-overlay-refresh= runs the pipeline above. It is called when the mode starts, by an idle timer after edits (=typst-overlay--schedule-refresh=), or by hand. An indirect buffer, such as that of =org-capture=, shares its text with its base buffer, but Emacs runs change hooks only in the buffer being edited. So there is one timer per text, kept in the base buffer, and it refreshes every buffer that shares the text and has the mode on. =typst-overlay--enable= and =typst-overlay--disable= set up and remove the hooks.
 
 *** =test/typst-overlay-test.el=
-The tests are table-driven. Detection tables pair an input with the equations that should be found in it. The /Edits/ tables apply steps (insert, refresh, run compiles, compile out of order, delete the cache, reopen) and check what was compiled and what each equation shows. Most behavior changes should come with a row in one of these tables. These tests use a fake typst; the /End to end/ table runs the real one, to notice when its SVG output or diagnostics change, and is skipped if typst is not installed.
+The tests are table-driven. Detection tables pair an input with the equations that should be found in it. The /Edits/ tables apply steps (insert, refresh, run compiles, compile out of order, delete the cache, reopen) and check what was compiled and what each equation shows. The /Unfinished text/ tables type text one key at a time, and check that the equations around it keep their overlays. Most behavior changes should come with a row in one of these tables. These tests use a fake typst; the /End to end/ table runs the real one, to notice when its SVG output or diagnostics change, and is skipped if typst is not installed.
 
 ** Invariants
 - *The analyzer is the only mode-specific code.* Org and Typst buffers differ only in how math and code nodes are found. If you find yourself checking the major mode further down, the difference belongs in the analysis instead.

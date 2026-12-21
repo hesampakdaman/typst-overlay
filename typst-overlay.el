@@ -400,7 +400,8 @@ Math nodes that appear after a parse error in the document are excluded."
 
 (cl-defstruct typst-overlay-analysis
   code-nodes
-  math-nodes)
+  math-nodes
+  unfinished)  ;; (BEG . END) regions whose math may be missing or misread
 
 (defun typst-overlay--query-nodes (root)
   "Return the `code', `math' and `binder' nodes under ROOT, as query captures.
@@ -427,7 +428,9 @@ A syntax error in one equation usually makes tree-sitter give up on
 the rest of the document, or read the rest of the document as part of
 it, see `typst-overlay--swallowed-dollar'.  So when the buffer has
 either, it is parsed again with its broken equations blanked out, see
-`typst-overlay--repair-parse'.  Those equations are still returned,
+`typst-overlay--repair-parse'.  If that leaves errors, as while a call
+or an equation is being typed, the whole buffer is unfinished: they may
+start anywhere before the first.  The broken equations are returned too,
 so they are compiled and underlined with their error."
   (let* ((root (treesit-parser-root-node (treesit-parser-create 'typst)))
          (captures (typst-overlay--query-nodes root))
@@ -443,7 +446,8 @@ so they are compiled and underlined with their error."
                   (nconc (typst-overlay--collect-math-nodes captures first-error)
                          (mapcar (pcase-lambda (`(,beg . ,end))
                                    (typst-overlay--span-math-node beg end))
-                                 (cdr repair)))))))
+                                 (cdr repair))))
+     :unfinished (and first-error (list (cons (point-min) (point-max)))))))
 
 (defvar typst-overlay--repair-buffer nil
   "Hidden buffer holding a copy of a Typst buffer being repaired.")
@@ -582,6 +586,14 @@ The paragraph ends at the next blank line or org heading."
         (match-beginning 0)
       (point-max))))
 
+(defun typst-overlay--paragraph-start ()
+  "Return the start of the paragraph at point.
+See `typst-overlay--paragraph-end'."
+  (save-excursion
+    (if (re-search-backward "^[ \t]*\n\\|^\\*+ " nil t)
+        (match-beginning 0)
+      (point-min))))
+
 (defvar typst-overlay--math-parse-buffer nil
   "Hidden buffer reused to parse candidate equations on their own.
 Reusing one buffer and parser is several times faster than
@@ -696,9 +708,13 @@ buffer.  Spans in code, verbatim and src blocks are skipped, as are
 empty spans and spans whose closing $ is followed by a digit, so
 that prose like \"$5 and $10\" is left alone.
 
+A paragraph with a dollar sign left over is unfinished: it may be the
+last one, but it may also be that of an equation being typed, which
+took the opening $ of the next one.
+
 Preludes come from Typst export blocks, see
 `typst-overlay--org-code-nodes'."
-  (let (math-nodes)
+  (let (math-nodes unfinished)
     (save-excursion
       (goto-char (point-min))
       (while (search-forward "$" nil t)
@@ -723,11 +739,16 @@ Preludes come from Typst export blocks, see
               (progn
                 (push (typst-overlay--span-math-node beg end) math-nodes)
                 (goto-char end))
+            (unless (or end
+                        (typst-overlay--escaped-p beg)
+                        (typst-overlay--org-in-code-p beg))
+              (push (cons (typst-overlay--paragraph-start) limit) unfinished))
             ;; Not math: treat the opening $ as literal and move on.
             (goto-char (1+ beg))))))
     (make-typst-overlay-analysis
      :code-nodes (typst-overlay--org-code-nodes)
-     :math-nodes (nreverse math-nodes))))
+     :math-nodes (nreverse math-nodes)
+     :unfinished unfinished)))
 
 ;; snapshot
 (cl-defstruct typst-overlay-element
@@ -952,7 +973,8 @@ The cache folder may be deleted while overlays are shown."
 (cl-defstruct typst-overlay-record
   element      ;; typst-overlay-element, with the position it was found at
   state        ;; 'unstarted 'compiling 'visible 'failed
-  overlay)     ;; Emacs overlay over it, deleted once its image is outdated
+  overlay      ;; Emacs overlay over it, deleted once its image is outdated
+  known)       ;; non-nil once found outside unfinished text
 
 (defun typst-overlay--make-artifact-cache ()
   "Return an empty artifact cache."
@@ -1006,11 +1028,62 @@ at every refresh."
               (typst-overlay-element-cache-key element))
        (not (eq (typst-overlay-record-state record) 'unstarted))))
 
-(defun typst-overlay--reconcile (elements artifact-cache)
+(defun typst-overlay--unfinished-p (record unfinished)
+  "Return non-nil if RECORD's overlay starts in one of the regions UNFINISHED."
+  (let ((start (overlay-start (typst-overlay-record-overlay record))))
+    (seq-some (lambda (region) (<= (car region) start (cdr region))) unfinished)))
+
+(defun typst-overlay--keep-known (elements records unfinished)
+  "Return ELEMENTS with the known equations of RECORDS among them, in order.
+An equation without its closing $ yet takes the opening $ of the next
+one, so the text between the equations after it reads as math, and
+they do not.  Other unfinished text hides equations altogether.
+
+So in the regions UNFINISHED, an equation stays an element if it was
+found while the text around it was finished, and was not edited since.
+Elements that overlap it are misread, and left out."
+  (let (known result)
+    (dolist (record records)
+      (when (and (typst-overlay-record-known record)
+                 (typst-overlay--text-unchanged-p record)
+                 (typst-overlay--unfinished-p record unfinished))
+        (let ((element (typst-overlay-record-element record))
+              (overlay (typst-overlay-record-overlay record)))
+          (setf (typst-overlay-element-beg element) (overlay-start overlay)
+                (typst-overlay-element-end element) (overlay-end overlay))
+          (push element known))))
+    (setq known (nreverse known))
+    (while (or elements known)
+      (let ((new (car elements))
+            (old (car known)))
+        (cond
+         ((or (null old)
+              (and new (<= (typst-overlay-element-end new)
+                           (typst-overlay-element-beg old))))
+          (push (pop elements) result))
+         ((or (null new)
+              (<= (typst-overlay-element-end old)
+                  (typst-overlay-element-beg new)))
+          (push (pop known) result))
+         ;; The same equation, though its prelude may have changed.
+         ((and (= (typst-overlay-element-beg new) (typst-overlay-element-beg old))
+               (= (typst-overlay-element-end new) (typst-overlay-element-end old)))
+          (pop known)
+          (push (pop elements) result))
+         (t (pop elements)))))
+    (nreverse result)))
+
+(defun typst-overlay--reconcile (elements artifact-cache &optional unfinished)
   "Give each of ELEMENTS a record, and delete the records of others.
 Elements without one yet are shown from ARTIFACT-CACHE, or else
 compiled.  The disk is only checked for those: after an edit, every
-equation after it has moved, and checking it for each of them is slow."
+equation after it has moved, and checking it for each of them is slow.
+
+In the regions UNFINISHED, equations shown before are kept, see
+`typst-overlay--keep-known'."
+  (when unfinished
+    (setq elements (typst-overlay--keep-known elements typst-overlay--records
+                                              unfinished)))
   (pcase-let ((`(,matches . ,unmatched)
                (typst-overlay--match-records elements typst-overlay--records)))
     (dolist (record unmatched)
@@ -1019,6 +1092,9 @@ equation after it has moved, and checking it for each of them is slow."
           (cl-mapcar (lambda (element record)
                        (or record (typst-overlay--make-record element)))
                      elements matches))
+    (dolist (record typst-overlay--records)
+      (unless (typst-overlay--unfinished-p record unfinished)
+        (setf (typst-overlay-record-known record) t)))
     (let (compile)
       (dolist (record typst-overlay--records)
         ;; Only new ones are, see `typst-overlay--record-current-p'.
@@ -1936,12 +2012,13 @@ source is shown until they are compiled."
   (typst-overlay--ensure-runtime)
   ;; The whole buffer, even when narrowed, or every equation outside
   ;; the narrowing would lose its overlay.
-  (let ((analysis (save-restriction
-                    (widen)
-                    (funcall typst-overlay--analyzer))))
-    (typst-overlay--reconcile
-     (typst-overlay-snapshot-elements (typst-overlay--make-snapshot analysis))
-     typst-overlay--artifact-cache))
+  (save-restriction
+    (widen)
+    (let ((analysis (funcall typst-overlay--analyzer)))
+      (typst-overlay--reconcile
+       (typst-overlay-snapshot-elements (typst-overlay--make-snapshot analysis))
+       typst-overlay--artifact-cache
+       (typst-overlay-analysis-unfinished analysis))))
   (typst-overlay--flymake-report)
   t)
 
