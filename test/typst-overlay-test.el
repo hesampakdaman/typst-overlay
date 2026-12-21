@@ -1107,6 +1107,34 @@ See `typst-overlay-test--edit-cases'."
     (widen)
     (should (equal (typst-overlay-test--shown) '("$a$" "$b$")))))
 
+(ert-deftest typst-overlay-test-finished-while-narrowed ()
+  "Compiles finishing outside the narrowing are shown, as are their errors."
+  (skip-unless (treesit-language-available-p 'typst))
+  ;; One slot: the retry without $BAD$ needs the first batch's back.
+  (let ((typst-overlay-max-active-compiles 1))
+    (typst-overlay-test--with-batches "Text $a$ and $BAD$ and $b$."
+        (typst-overlay-test--error-at "BAD" "unknown variable: BAD")
+      (narrow-to-region 1 5)
+      (run-compiles)
+      (should (equal (list (point-min) (point-max)) '(1 5)))
+      (widen)
+      (should (equal (typst-overlay-test--shown) '("$a$" "$BAD$ failed" "$b$")))
+      (should (= typst-overlay--active-compiles 0)))))
+
+(ert-deftest typst-overlay-test-start-fails-while-narrowed ()
+  "A compile that cannot start outside the narrowing shows why."
+  (skip-unless (treesit-language-available-p 'typst))
+  (typst-overlay-test--with-batches "Text and $a$." #'ignore
+    (run-compiles)
+    (goto-char (point-max))
+    (insert " $c$")
+    (narrow-to-region 1 5)
+    (cl-letf (((symbol-function 'typst-overlay--compile-async)
+               (lambda (&rest _) (signal 'file-missing '("No typst")))))
+      (typst-overlay-refresh))
+    (widen)
+    (should (equal (typst-overlay-test--shown) '("$a$" "$c$ failed")))))
+
 (defun typst-overlay-test--preview ()
   "Describe the preview: its placement and the equation in its image.
 Placement is \"beside\" or \"below\", or the result is nil if there is

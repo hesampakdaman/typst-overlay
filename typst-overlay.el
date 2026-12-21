@@ -1648,12 +1648,15 @@ the next refresh."
                      :svg-path (typst-overlay-job-svg-path job)))))
     (when artifact
       (puthash (typst-overlay-artifact-cache-key artifact) artifact artifact-cache))
-    (dolist (record (typst-overlay-job-records job))
-      (cond
-       ((not (typst-overlay--text-unchanged-p record))
-        (delete-overlay (typst-overlay-record-overlay record)))
-       (artifact (typst-overlay--show-image record artifact))
-       (t (typst-overlay--show-error record error state))))))
+    ;; The buffer may be narrowed to a part without the equation.
+    (save-restriction
+      (widen)
+      (dolist (record (typst-overlay-job-records job))
+        (cond
+         ((not (typst-overlay--text-unchanged-p record))
+          (delete-overlay (typst-overlay-record-overlay record)))
+         (artifact (typst-overlay--show-image record artifact))
+         (t (typst-overlay--show-error record error state)))))))
 
 (defun typst-overlay--text-unchanged-p (record)
   "Return non-nil if RECORD's overlay is still over its equation's text.
