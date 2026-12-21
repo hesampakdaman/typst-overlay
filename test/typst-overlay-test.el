@@ -817,22 +817,23 @@ refresh, so the equation is rendered once typst can start."
 
 ;;; Edits
 
-;; Each case is (NAME TEXT STEPS COMPILED SHOWN).  TEXT is rendered,
-;; then STEPS are applied, followed by a refresh and running every
-;; compile.  A step is (insert POS STRING), (replace FROM TO) for the
-;; first FROM, `undo' (the last insert or replace is undone), `refresh',
-;; `force' (`typst-overlay-refresh' with a prefix argument), `run', `run-newest-first' (compiles finish
-;; out of order), `delete-images' (the cache folder's SVGs are deleted),
-;; `reopen' (the mode is turned off and on), `remode' (the major mode
-;; is set again, then the mode turned on, as its hook would),
-;; (clone-insert STRING) (STRING is typed at the start of an indirect
-;; clone of the buffer, as `org-capture' makes, which is refreshed,
-;; compiled and killed) or (typst-version VERSION) (typst says it is
-;; VERSION from now on).  COMPILED is the
-;; equations compiled during STEPS, in order.  SHOWN describes each
-;; equation's overlay in buffer order: its text when it shows its own
-;; image, "TEXT showing OTHER" for another equation's image, and
-;; "TEXT failed" when underlined as failed.
+;; Each case is (NAME TEXT STEPS COMPILED SHOWN).  TEXT is
+;; rendered, then STEPS are applied, followed by a refresh and
+;; running every compile.  A step is (insert POS STRING), (replace
+;; FROM TO) for the first FROM, `undo' (the last insert or replace
+;; is undone), `refresh', `force' (`typst-overlay-refresh' with a
+;; prefix argument), `run', `run-newest-first' (compiles finish out
+;; of order), `delete-images' (the cache folder's SVGs are
+;; deleted), `reopen' (the mode is turned off and on), `remode'
+;; (the major mode is set again, then the mode turned on, as its
+;; hook would), (clone-insert STRING) (STRING is typed at the start
+;; of an indirect clone of the buffer, as `org-capture' makes,
+;; which is refreshed, compiled and killed) or (typst-version
+;; VERSION) (typst says it is VERSION from now on).  COMPILED is
+;; the equations compiled during STEPS, in order.  SHOWN describes
+;; each equation's overlay in buffer order: its text when it shows
+;; its own image, "TEXT showing OTHER" for another equation's
+;; image, and "TEXT failed" when underlined as failed.
 
 (defconst typst-overlay-test--edit-cases
   '(("nothing changed" "$a$ and $b$" () () ("$a$" "$b$"))
