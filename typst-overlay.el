@@ -612,8 +612,8 @@ Search from point."
 Those are written between #+begin_export typst and #+end_export.
 Each block's contents are parsed with the Typst tree-sitter grammar,
 and their code nodes placed where they are in the buffer, so an
-equation gets the #let, #import and #include code of the blocks
-before it as its prelude, as in a Typst file."
+equation gets the #let and #import code of the blocks before it as
+its prelude, as in a Typst file."
   (let ((case-fold-search t)
         code-nodes)
     (save-excursion
@@ -850,10 +850,11 @@ The result is returned in document order."
     (nreverse result)))
 
 (defun typst-overlay--prelude-code-node-p (code-node)
-  "Return non-nil if CODE-NODE is a #let, #import or #include.
-Not a call of a function whose name starts with one, such as
-#lettuce, which would draw its content into every equation."
-  (string-match-p "\\`[ \t\n]*#\\(?:let\\|import\\|include\\)\\(?:[^[:alnum:]_-]\\|\\'\\)"
+  "Return non-nil if CODE-NODE is a #let or #import.
+Not an #include, which defines no names but would draw its file into
+every equation, nor a call of a function whose name starts with one,
+such as #lettuce, which would draw its content."
+  (string-match-p "\\`[ \t\n]*#\\(?:let\\|import\\)\\(?:[^[:alnum:]_-]\\|\\'\\)"
                   (typst-overlay-code-node-text code-node)))
 
 (defun typst-overlay--make-snapshot (analysis)
