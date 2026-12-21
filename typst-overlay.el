@@ -1066,6 +1066,10 @@ has moved, and checking the disk for each of them is slow."
   new       ;; new element
   artifact) ;; artifact to place
 
+(cl-defstruct typst-overlay-move-op
+  old       ;; old element, whose record is kept as it is
+  new)      ;; new element
+
 (cl-defstruct typst-overlay-render-op
   old       ;; old element or nil
   new)      ;; new element
@@ -1073,6 +1077,7 @@ has moved, and checking the disk for each of them is slow."
 (cl-defstruct typst-overlay-render-plan
   generation
   delete
+  move
   place
   render)
 
@@ -1081,29 +1086,33 @@ has moved, and checking the disk for each of them is slow."
 REGISTRY stores per-occurrence runtime records.
 ARTIFACT-CACHE is a hash table mapping cache-key to typst-overlay-artifact.
 GENERATION is the generation to stamp onto the returned plan."
-  (let (place render)
+  (let (move place render)
     (dolist (entry (typst-overlay-diff-entries diff))
       (let ((op (typst-overlay--plan-entry entry registry artifact-cache)))
         (cond
+         ((typst-overlay-move-op-p op) (push op move))
          ((typst-overlay-place-op-p op) (push op place))
          ((typst-overlay-render-op-p op) (push op render)))))
     (make-typst-overlay-render-plan
      :generation generation
      :delete (mapcar (lambda (old) (make-typst-overlay-delete-op :old old))
                      (typst-overlay-diff-deleted diff))
+     :move (nreverse move)
      :place (nreverse place)
      :render (nreverse render))))
 
 (defun typst-overlay--plan-entry (entry registry artifact-cache)
   "Return the op for the diff ENTRY, or nil if it needs none.
 A place op shows an artifact it can reuse, from REGISTRY or
-ARTIFACT-CACHE, and a render op compiles it again.
+ARTIFACT-CACHE, a render op compiles it again, and a move op keeps the
+error overlay of a failed equation.
 
 Cases:
 - unchanged + no overlay + artifact on disk  -> place-op
 - unchanged + stale record, nothing on disk  -> render-op
 - unchanged + compile could not be started   -> render-op
 - moved + old record's artifact reusable     -> place-op
+- moved + failed, error overlay moved along  -> move-op
 - moved otherwise                            -> render-op
 - added + artifact cache hit                 -> place-op
 - added otherwise                            -> render-op"
@@ -1131,9 +1140,15 @@ Cases:
             ((typst-overlay--artifact-live-p artifact) (place artifact))
             ((eq (typst-overlay-record-state record) 'stale) (render))))))
         ('moved
-         (if (typst-overlay--artifact-reusable-p record new-element artifact)
-             (place artifact)
-           (render)))
+         (cond
+          ((typst-overlay--artifact-reusable-p record new-element artifact)
+           (place artifact))
+          ;; It would only fail again.
+          ((and record
+                (eq (typst-overlay-record-state record) 'failed)
+                (typst-overlay--overlay-covers-p record new-element))
+           (make-typst-overlay-move-op :old old-element :new new-element))
+          (t (render))))
         ('added
          (let ((artifact (gethash (typst-overlay-element-cache-key new-element)
                                   artifact-cache)))
@@ -1151,11 +1166,16 @@ Cases:
   "Apply PLAN by mutating REGISTRY and runtime state.
 ARTIFACT-CACHE is passed on when starting renders."
   (let* ((generation (typst-overlay-render-plan-generation plan))
+         (move-ops (typst-overlay-render-plan-move plan))
          (place-ops (typst-overlay-render-plan-place plan))
          (render-ops (typst-overlay-render-plan-render plan))
          ;; Take out every old record before storing any new one: an
          ;; element may move to where another one was, as when two are
          ;; swapped, and would overwrite its record.
+         (move-records (mapcar (lambda (op)
+                                 (typst-overlay--take-record
+                                  registry (typst-overlay-move-op-old op)))
+                               move-ops))
          (place-records (mapcar (lambda (op)
                                   (typst-overlay--take-record
                                    registry (typst-overlay-place-op-old op)))
@@ -1166,6 +1186,9 @@ ARTIFACT-CACHE is passed on when starting renders."
                                  render-ops)))
     (dolist (op (typst-overlay-render-plan-delete plan))
       (typst-overlay--apply-delete-op op registry))
+    (cl-mapc (lambda (op record)
+               (typst-overlay--apply-move-op op record registry generation))
+             move-ops move-records)
     (cl-mapc (lambda (op record)
                (typst-overlay--apply-place-op op record registry generation))
              place-ops place-records)
@@ -1193,6 +1216,15 @@ Return nil if ELEMENT is nil or has no record."
       (typst-overlay--delete-record-overlay record)
       (typst-overlay--remove-record registry old-element))))
 
+(defun typst-overlay--apply-move-op (op record registry generation)
+  "Apply move OP by storing RECORD for its new element in REGISTRY.
+RECORD is the old element's record, already taken out.  Its overlay
+has moved with the text, so it is kept.  GENERATION stamps the record."
+  (let ((new-element (typst-overlay-move-op-new op)))
+    (setf (typst-overlay-record-element record) new-element
+          (typst-overlay-record-generation record) generation)
+    (typst-overlay--put-record registry new-element record)))
+
 (defun typst-overlay--apply-place-op (op record registry generation)
   "Apply place OP by making its new element visible in REGISTRY.
 RECORD is the old element's record, already taken out, or nil.
@@ -1217,11 +1249,15 @@ is now is kept, rather than replaced by reading the SVG again."
 
 (defun typst-overlay--overlay-shows-p (record element artifact)
   "Return non-nil if RECORD's overlay shows ARTIFACT over ELEMENT."
+  (and (typst-overlay--overlay-covers-p record element)
+       (overlay-get (typst-overlay-record-overlay record) 'typst-overlay)
+       (eq (typst-overlay-record-artifact record) artifact)))
+
+(defun typst-overlay--overlay-covers-p (record element)
+  "Return non-nil if RECORD has a live overlay, exactly over ELEMENT."
   (let ((overlay (typst-overlay-record-overlay record)))
     (and overlay
          (overlay-buffer overlay)
-         (overlay-get overlay 'typst-overlay)
-         (eq (typst-overlay-record-artifact record) artifact)
          (= (overlay-start overlay) (typst-overlay-element-beg element))
          (= (overlay-end overlay) (typst-overlay-element-end element)))))
 

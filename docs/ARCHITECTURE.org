@@ -18,8 +18,8 @@ Every refresh works from scratch at the top and does as little as it can at the 
 1. *Analyze*: read the whole buffer and return its math nodes (the equations) and code nodes (the =#let=, =#import= and =#include= code around them).
 2. *Snapshot*: turn each math node into an /element/: its text, its prelude (the code it sees), and a /cache key/ that hashes everything that affects its image.
 3. *Diff*: match the new snapshot against the last one by cache key. Each new element is =unchanged=, =moved= or =added=; old elements left over are deleted.
-4. *Plan*: decide, for each entry, whether an image already exists (/place/) or the equation must be compiled (/render/).
-5. *Apply*: delete, place and start renders. Renders run asynchronously; when one finishes, its result goes to wherever the equation is /by then/.
+4. *Plan*: decide, for each entry, whether an image already exists (/place/), its error still stands where the equation moved to (/move/), or the equation must be compiled (/render/).
+5. *Apply*: delete, move, place and start renders. Renders run asynchronously; when one finishes, its result goes to wherever the equation is /by then/.
 
 The point of this shape is that typing anywhere in a large document costs one tree-sitter pass and some hashing, and compiles only the equations whose cache key is new.
 
@@ -49,7 +49,7 @@ The cache key (=typst-overlay--make-element=) is the element's identity. It hash
 =typst-overlay--diff-snapshots= matches elements by cache key, with a queue per key so repeated equations (=$x$= many times) pair up in order. Position only decides =unchanged= versus =moved=.
 
 *** =;; planer=
-=typst-overlay--plan-render= turns the diff into a =typst-overlay-render-plan= of delete, place and render ops. It reads the registry and artifact cache and changes neither.
+=typst-overlay--plan-render= turns the diff into a =typst-overlay-render-plan= of delete, move, place and render ops. A move op keeps the error overlay of a failed equation that only moved. It reads the registry and artifact cache and changes neither.
 
 - An /artifact/ is a cache key plus the path of its SVG.
 - The /registry/ maps an occurrence, its =(BEG . END)=, to a =typst-overlay-record=: the element, its overlay, its artifact, a state (=rendering=, =visible=, =stale=, =failed=, =unstarted=) and a generation.
@@ -96,6 +96,6 @@ The tests are table-driven. Detection tables pair an input with the equations th
 
 *Imports.* typst reads the batch from stdin, with the project root as its root, so relative =#import= paths are rewritten from the buffer's folder to the root (=typst-overlay--root-paths=). Imported files are hashed into the cache key, so editing one renders its users again. Cache folders are per source folder because the same relative import can name different files in different folders.
 
-*Errors.* A failed equation keeps its source visible with an error overlay (face =typst-overlay-error=). The message is shown through ElDoc, =help-echo= and Flymake, all of them read from that overlay. It is compiled again only once its cache key changes, so an error from outside the buffer, such as a package that could not be downloaded, stays until a forced refresh (=C-u M-x typst-overlay-refresh=), which tears everything down and starts from an empty artifact cache.
+*Errors.* A failed equation keeps its source visible with an error overlay (face =typst-overlay-error=). The message is shown through ElDoc, =help-echo= and Flymake, all of them read from that overlay. It is not compiled again while its text and cache key stay the same, even when it moves, so an error from outside the buffer, such as a package that could not be downloaded, stays until a forced refresh (=C-u M-x typst-overlay-refresh=), which tears everything down and starts from an empty artifact cache.
 
 *Compatibility.* Emacs 29.1 is the minimum (=Package-Requires=), and CI runs the tests on 29.1, 30 and 31, and byte-compiles with warnings as errors. It also runs package-lint, checkdoc and melpazoid. Newer features are guarded, as with the Flymake origin and the dotted underline.
