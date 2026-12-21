@@ -74,7 +74,7 @@ Results are placed by =typst-overlay--finish-job=. Each job points at the record
 SVGs are stored as =<cache-key>.svg= in a folder per source folder under =typst-overlay-cache-directory=. The artifact cache is filled from that folder when the mode starts. Images shown are touched once per session (=typst-overlay--mark-used=), and =typst-overlay--prune-cache= deletes the ones that haven't been shown for a while.
 
 *** =;; loop= and =;; mode=
-=typst-overlay-refresh= runs the pipeline above. It is called when the mode starts, by an idle timer after edits (=typst-overlay--schedule-refresh=), or by hand. =typst-overlay--enable= and =typst-overlay--disable= set up and remove the hooks.
+=typst-overlay-refresh= runs the pipeline above. It is called when the mode starts, by an idle timer after edits (=typst-overlay--schedule-refresh=), or by hand. An indirect buffer, such as that of =org-capture=, shares its text with its base buffer, but Emacs runs change hooks only in the buffer being edited. So there is one timer per text, kept in the base buffer, and it refreshes every buffer that shares the text and has the mode on. =typst-overlay--enable= and =typst-overlay--disable= set up and remove the hooks.
 
 *** =test/typst-overlay-test.el=
 The tests are table-driven. Detection tables pair an input with the equations that should be found in it. The /Edits/ tables apply steps (insert, refresh, run compiles, compile out of order, delete the cache, reopen) and check what was compiled and what each equation shows. Most behavior changes should come with a row in one of these tables. These tests use a fake typst; the /End to end/ table runs the real one, to notice when its SVG output or diagnostics change, and is skipped if typst is not installed.

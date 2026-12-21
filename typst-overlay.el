@@ -1878,34 +1878,55 @@ Intended for use in `after-save-hook'."
   (when typst-overlay-mode
     (typst-overlay-refresh)))
 
+;; Emacs runs the change hooks only in the buffer an edit is made in,
+;; but the edit changes the text of its base buffer and of every indirect
+;; clone too.  So they share one timer, kept in the base buffer, which
+;; refreshes all of them.
 (defvar-local typst-overlay--idle-timer nil
-  "Timer of the pending idle refresh, or nil.")
+  "Timer of the pending idle refresh, or nil.
+Only set in base buffers, for every buffer that shares their text.")
+
+(defun typst-overlay--base-buffer ()
+  "Return the buffer whose text the current buffer shows, often itself."
+  (or (buffer-base-buffer) (current-buffer)))
+
+(defun typst-overlay--buffers-sharing-text (base)
+  "Return the buffers with the text of BASE and `typst-overlay-mode' on."
+  (seq-filter (lambda (buffer)
+                (and (eq (or (buffer-base-buffer buffer) buffer) base)
+                     (buffer-local-value 'typst-overlay-mode buffer)))
+              (buffer-list)))
 
 (defun typst-overlay--schedule-refresh (&rest _)
   "Refresh overlays once Emacs is idle, after an edit.
 Waits `typst-overlay-idle-refresh-delay' seconds; for
 `after-change-functions'.  An idle timer counts from the last input,
 so one scheduled refresh covers the edits typed until then."
-  (when (and typst-overlay-idle-refresh-delay
-             (not typst-overlay--idle-timer))
-    (setq typst-overlay--idle-timer
-          (run-with-idle-timer typst-overlay-idle-refresh-delay nil
-                               #'typst-overlay--idle-refresh
-                               (current-buffer)))))
+  (when-let* ((delay typst-overlay-idle-refresh-delay))
+    (with-current-buffer (typst-overlay--base-buffer)
+      (unless typst-overlay--idle-timer
+        (setq typst-overlay--idle-timer
+              (run-with-idle-timer delay nil #'typst-overlay--idle-refresh
+                                   (current-buffer)))))))
 
-(defun typst-overlay--idle-refresh (buffer)
-  "Refresh the overlays of BUFFER, from its idle timer."
-  (when (buffer-live-p buffer)
-    (with-current-buffer buffer
-      (setq typst-overlay--idle-timer nil)
-      (when typst-overlay-mode
+(defun typst-overlay--idle-refresh (base)
+  "Refresh the overlays of the buffers with the text of BASE.
+For the idle timer of BASE."
+  (when (buffer-live-p base)
+    (with-current-buffer base
+      (setq typst-overlay--idle-timer nil))
+    (dolist (buffer (typst-overlay--buffers-sharing-text base))
+      (with-current-buffer buffer
         (typst-overlay-refresh)))))
 
 (defun typst-overlay--cancel-idle-refresh ()
-  "Cancel the pending idle refresh, if any."
-  (when typst-overlay--idle-timer
-    (cancel-timer typst-overlay--idle-timer)
-    (setq typst-overlay--idle-timer nil)))
+  "Cancel the pending idle refresh, if any, unless another buffer needs it."
+  (let ((base (typst-overlay--base-buffer)))
+    (unless (typst-overlay--buffers-sharing-text base)
+      (with-current-buffer base
+        (when typst-overlay--idle-timer
+          (cancel-timer typst-overlay--idle-timer)
+          (setq typst-overlay--idle-timer nil))))))
 
 (defvar-local typst-overlay--last-point nil
   "Tracks previous point location to detect upward cursor movement into overlays.")
@@ -1997,7 +2018,6 @@ is not compiled again in the other buffer."
           typst-overlay--preview nil
           typst-overlay--compile-queue nil
           typst-overlay--active-compiles 0
-          typst-overlay--idle-timer nil
           typst-overlay--flymake-report-fn nil)
     (typst-overlay-refresh)))
 
