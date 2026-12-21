@@ -106,6 +106,7 @@ The case name is part of the compared value so failures show it."
     ("after code" "#let v = 2\n#box[text]\n$u$" ("$u$"))
     ("before parse error" "Before $p$.\n#let broken = (\nAfter $q$." ("$p$"))
     ("nested math (#6)" "a $#table($x$)$ b" ("$#table($x$)$"))
+    ("nested in content in math" "$ x #[where $y$] $ and $z$" ("$ x #[where $y$] $" "$z$"))
     ("content passed to a function" "#enum(enum.item[$x$])" ("$x$"))
     ("content bound by #let" "#let c = [$c$]" ("$c$"))
     ;; Broken equations are kept and the rest continues
@@ -148,6 +149,7 @@ The case name is part of the compared value so failures show it."
      "A $\"cost $5\"$ b $x \\$ y$ c $z$." ("$\"cost $5\"$" "$x \\$ y$" "$z$"))
     ;; Not detected
     ("bound in #let" "#let f = $a$" ())
+    ("nested in math in code" "#let f = $x #[where $y$]$" ())
     ("inside code expression" "#box[#let k = 1 and $z$]" ())
     ("after parse error" "#let h = (\n$e$" ())
     ("in a function" "#enum(numbering: n => [$d_#n$])" ())
