@@ -1749,6 +1749,89 @@ Nothing else is."
             (should (exists (concat "!a!/" key ".svg"))))
         (delete-directory typst-overlay-cache-directory t)))))
 
+(ert-deftest typst-overlay-test-clear-cache ()
+  "Every cached image is deleted once confirmed, and nothing else is."
+  (let* ((typst-overlay-cache-directory
+          (file-name-as-directory (make-temp-file "typst-overlay-test-" t)))
+         ;; Clearing is by hand, so it works with pruning turned off.
+         (typst-overlay-cache-max-age nil)
+         (image (concat (md5 "x") ".svg"))
+         (day-old (time-subtract nil (* 25 60 60)))
+         prompts answer)
+    (cl-flet ((make (path)
+                (let ((file (expand-file-name path typst-overlay-cache-directory)))
+                  (make-directory (file-name-directory file) t)
+                  (write-region (make-string 1024 ?x) nil file nil 'silent)))
+              (exists (path)
+                (file-exists-p (expand-file-name path typst-overlay-cache-directory))))
+      (cl-letf (((symbol-function 'y-or-n-p)
+                 (lambda (prompt) (push prompt prompts) answer)))
+        (unwind-protect
+            (progn
+              ;; Nothing to delete, so nothing to ask.
+              (typst-overlay-clear-cache)
+              (should-not prompts)
+              (make (concat "!a!/" image))
+              (make (concat "!b!/" image))
+              (make "!b!/notes.svg")
+              (make (concat "other/" image))
+              (make "!left!/batch-aB3xY9/1.svg")
+              (set-file-times (expand-file-name "!left!/batch-aB3xY9"
+                                                typst-overlay-cache-directory)
+                              day-old)
+              (make "!used!/batch-aB3xY9/1.svg")
+              ;; Declined.
+              (typst-overlay-clear-cache)
+              (should (exists (concat "!a!/" image)))
+              ;; The question says how much is deleted, and where.
+              (should (string-match-p "\\b2 .*\\b2k" (car prompts)))
+              (should (string-search (abbreviate-file-name
+                                      typst-overlay-cache-directory)
+                                     (car prompts)))
+              (setq answer t)
+              (typst-overlay-clear-cache)
+              (should-not (exists "!a!"))
+              (should-not (exists (concat "!b!/" image)))
+              (should-not (exists "!left!"))
+              ;; Not the cache's, or a compile still running.
+              (should (exists "!b!/notes.svg"))
+              (should (exists (concat "other/" image)))
+              (should (exists "!used!/batch-aB3xY9/1.svg"))
+              ;; A cache directory that does not exist is an empty cache.
+              (setq prompts nil)
+              (let ((typst-overlay-cache-directory
+                     (expand-file-name "none/" typst-overlay-cache-directory)))
+                (typst-overlay-clear-cache))
+              (should-not prompts))
+          (delete-directory typst-overlay-cache-directory t))))))
+
+(ert-deftest typst-overlay-test-clear-cache-while-shown ()
+  "Clearing the cache keeps the images shown, and compiles in progress."
+  (skip-unless (treesit-language-available-p 'typst))
+  (typst-overlay-test--with-batches "Text $x$." #'ignore
+    (cl-letf (((symbol-function 'y-or-n-p) #'always))
+      (run-compiles)
+      (goto-char (point-max))
+      (insert " And $y$.")
+      (typst-overlay-refresh)
+      ;; While $y$ is compiled.
+      (typst-overlay-clear-cache)
+      (should (equal (typst-overlay-test--shown) '("$x$")))
+      (run-compiles)
+      (should (equal (typst-overlay-test--shown) '("$x$" "$y$")))
+      ;; Images shown need nothing, others are compiled again.
+      (typst-overlay-clear-cache)
+      (setq compiled nil)
+      (typst-overlay-refresh)
+      (run-compiles)
+      (should-not compiled)
+      (goto-char (point-max))
+      (insert " Again $x$.")
+      (typst-overlay-refresh)
+      (run-compiles)
+      (should (equal compiled '("$x$")))
+      (should (equal (typst-overlay-test--shown) '("$x$" "$y$" "$x$"))))))
+
 (ert-deftest typst-overlay-test-mark-used ()
   "Showing a cached image marks it used, so it is not pruned."
   (skip-unless (treesit-language-available-p 'typst))

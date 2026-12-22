@@ -1954,34 +1954,74 @@ left as it is."
 
 (defun typst-overlay--prune-cache ()
   "Delete the cached images not used in `typst-overlay-cache-max-age' days.
+See `typst-overlay--sweep-cache' for what else is deleted."
+  (when typst-overlay-cache-max-age
+    (typst-overlay--sweep-cache
+     (time-subtract nil (days-to-time typst-overlay-cache-max-age)))))
+
+(defun typst-overlay--cache-folders ()
+  "Return the folders of images in the cache that can be written to."
+  (when (file-directory-p typst-overlay-cache-directory)
+    (seq-filter (lambda (folder)
+                  (and (file-directory-p folder) (file-writable-p folder)))
+                (directory-files typst-overlay-cache-directory t
+                                 "\\`\\(?:!\\|[0-9a-f]\\{32\\}\\'\\)"))))
+
+(defun typst-overlay--sweep-cache (&optional limit)
+  "Delete the cached images last used before the time LIMIT, or all if nil.
 Compile folders last changed more than a day ago are deleted too, as
 Emacs must have exited before typst finished, and then cache folders
 left empty.  Only files and folders named as the cache names them are
 touched, so nothing else in `typst-overlay-cache-directory' is
 deleted, whatever it is set to.
 Folders that cannot be written to are left as they are."
-  (when (and typst-overlay-cache-max-age
-             (file-directory-p typst-overlay-cache-directory))
-    (let ((limit (time-subtract nil (days-to-time typst-overlay-cache-max-age)))
-          (batch-limit (time-subtract nil (days-to-time 1))))
-      (dolist (folder (directory-files typst-overlay-cache-directory t
-                                       "\\`\\(?:!\\|[0-9a-f]\\{32\\}\\'\\)"))
-        (when (and (file-directory-p folder) (file-writable-p folder))
-          (dolist (file (directory-files folder t typst-overlay--cache-image-regexp))
-            (when (time-less-p (file-attribute-modification-time (file-attributes file))
-                               limit)
-              (delete-file file)))
-          (dolist (dir (directory-files folder t typst-overlay--batch-folder-regexp))
-            (let ((attributes (file-attributes dir)))
-              ;; A folder itself, not a file or a link to one.
-              (when (and (eq (file-attribute-type attributes) t)
-                         (file-writable-p dir)
-                         (time-less-p (file-attribute-modification-time attributes)
-                                      batch-limit))
-                (delete-directory dir t))))
-          (when (and (directory-empty-p folder)
-                     (file-writable-p typst-overlay-cache-directory))
-            (delete-directory folder)))))))
+  (let ((batch-limit (time-subtract nil (days-to-time 1))))
+    (dolist (folder (typst-overlay--cache-folders))
+      (dolist (file (directory-files folder t typst-overlay--cache-image-regexp))
+        (when (or (null limit)
+                  (time-less-p (file-attribute-modification-time (file-attributes file))
+                               limit))
+          (delete-file file)))
+      (dolist (dir (directory-files folder t typst-overlay--batch-folder-regexp))
+        (let ((attributes (file-attributes dir)))
+          ;; A folder itself, not a file or a link to one.
+          (when (and (eq (file-attribute-type attributes) t)
+                     (file-writable-p dir)
+                     (time-less-p (file-attribute-modification-time attributes)
+                                  batch-limit))
+            (delete-directory dir t))))
+      (when (and (directory-empty-p folder)
+                 (file-writable-p typst-overlay-cache-directory))
+        (delete-directory folder)))))
+
+;;;###autoload
+(defun typst-overlay-clear-cache ()
+  "Delete all cached images, of every file, after asking.
+Equations already shown stay as they are, and others are compiled
+again when they are next needed.  To compile the current buffer's
+equations again, use \\[universal-argument] \\[typst-overlay-refresh] instead.
+
+Only what typst-overlay made in `typst-overlay-cache-directory' is
+deleted."
+  (interactive)
+  (let ((images (mapcan (lambda (folder)
+                          (directory-files folder t typst-overlay--cache-image-regexp))
+                        (typst-overlay--cache-folders)))
+        (directory (abbreviate-file-name typst-overlay-cache-directory))
+        (bytes 0))
+    (dolist (image images)
+      ;; Another Emacs may have deleted it since.
+      (cl-incf bytes (or (file-attribute-size (file-attributes image)) 0)))
+    (cond
+     ((null images)
+      (message "No cached images in %s" directory))
+     ((y-or-n-p (format "Delete %d cached image%s (%s) in %s? "
+                        (length images)
+                        (if (cdr images) "s" "")
+                        (file-size-human-readable bytes)
+                        directory))
+      (typst-overlay--sweep-cache)
+      (message "Deleted the cached images in %s" directory)))))
 
 ;; loop
 (defun typst-overlay-refresh (&optional force)
