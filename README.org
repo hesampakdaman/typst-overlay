@@ -9,7 +9,7 @@ Render Typst math equations as inline overlays in Emacs. Equations are asynchron
 
 ** Supported modes
 - =org-mode= — renders =$...$= as Typst math, following Typst's rules: =$x$= is inline and =$ x $= is display. Math may nest, as in =$#table($x$)$=. Write =\$= for a literal dollar sign. Math may span lines within a paragraph, and is ignored in code, verbatim and src blocks. Definitions go in Typst export blocks, see below.
-- =typst-ts-mode= — renders the math equations in Typst documents, also those passed to a function, as in =#table($x$, [$y$])=. Math elsewhere in code, as in =#let f = $a$=, and in the body of a function or loop is left as source, since its variables may have no value until the code runs.
+- =typst-ts-mode= — renders the math equations in Typst documents, also those passed to a function, as in =#table($x$, [$y$])=. Math elsewhere in code, as in =#let f = $a$=, and in the body of a function or loop is left as source, since its variables may have no value until the code runs. Drawings can be rendered too, see [[#drawings][Drawings]].
 
 ** Requirements
 - Emacs 29.1 or later, built with SVG support (most builds are)
@@ -78,6 +78,18 @@ Other blocks, such as =#+begin_src typst=, are left out, and so is other code in
 
 Code for every buffer, such as =#set= and =#show= rules, goes in =typst-overlay-extra-prelude=, which can also be set per project in =.dir-locals.el=.
 
+** Drawings
+:PROPERTIES:
+:CUSTOM_ID: drawings
+:END:
+Calls that draw, such as those of [[https://typst.app/universe/package/cetz][CeTZ]] and [[https://typst.app/universe/package/fletcher][Fletcher]], can be rendered like equations in Typst buffers. This is off by default; name the functions in =typst-overlay-drawing-functions= to turn it on:
+#+begin_src emacs-lisp
+  (setq typst-overlay-drawing-functions '("cetz.canvas" "diagram"))
+#+end_src
+Write each name as in the calls, without the =#=: after =#import "@preview/cetz:0.4.2": canvas=, it is ="canvas"=. Your own functions can be listed too, such as a =#let fig(x) = ...= that draws, called as =#fig(1)=. A change takes effect at the next refresh.
+
+A drawing is one image, so the equations in it get none of their own, and point anywhere inside it shows its source. As with equations, drawings in the body of a function or loop are left as source. So are those within other code: =#figure(diagram(...))= is not drawn, but =#align(center)[#diagram(...)]= is. Typst downloads packages when they are first used; if that failed, =C-u M-x typst-overlay-refresh= tries again.
+
 ** Cache
 Rendered equations are saved as SVG files in =typst-overlay-cache-directory=, by default =~/.cache/typst-overlay/= (=~/Library/Caches/typst-overlay/= on macOS, =%LOCALAPPDATA%\typst-overlay\= on Windows), so reopening a file shows them without compiling again. Nothing is written next to your files. Each folder of files gets its own folder there, named after its path as for backup files: =/home/me/notes/= becomes =!home!me!notes!=. Buffers without a file, such as those of =org-capture=, use their own folder's. After typst is upgraded, equations are compiled again as they are shown, as the new version may draw them differently; an upgrade made while Emacs runs is noticed once it is restarted, or by =C-u M-x typst-overlay-refresh=. Images not shown for =typst-overlay-cache-max-age= days, 30 by default, are deleted, checked at most once a day while Emacs is idle; set it to =nil= to keep them.
 
@@ -104,6 +116,7 @@ All options are available via =M-x customize-group RET typst-overlay=.
 | =typst-overlay-cache-max-age=       | =30=                      | Days before unused images are deleted |
 | =typst-overlay-max-active-compiles= | =8=                       | Max concurrent compilation processes  |
 | =typst-overlay-extra-prelude=       | =""=                      | Extra typst prelude code              |
+| =typst-overlay-drawing-functions=   | =nil=                     | Functions whose calls are drawn       |
 | =typst-overlay-idle-refresh-delay=  | =0.25=                    | Idle seconds before re-rendering      |
 | =typst-overlay-preview=             | =t=                       | Show the edited equation beside it    |
 | =typst-overlay-system-fonts=        | =nil=                     | Let typst use the system's fonts      |
