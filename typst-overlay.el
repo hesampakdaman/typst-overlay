@@ -23,8 +23,7 @@
 ;; blocks before it).  Both use the Typst tree-sitter grammar to find
 ;; equations.
 ;;
-;; In Typst buffers, drawings, such as those of CeTZ and Fletcher, can
-;; be rendered too; see `typst-overlay-drawing-functions'.
+;; In Typst buffers, CeTZ and Fletcher drawings are rendered too.
 ;;
 ;; Usage:
 ;;
@@ -136,24 +135,6 @@ compiling its share in one batch.  A value below 1 counts as 1."
 ;; Autoloaded, as .dir-locals.el is read before the package is loaded.
 ;;;###autoload
 (put 'typst-overlay-extra-prelude 'safe-local-variable #'stringp)
-
-(defcustom typst-overlay-drawing-functions nil
-  "Functions whose calls are drawn like equations, as a list of names.
-For packages that draw, such as CeTZ and Fletcher:
-
-  (setq typst-overlay-drawing-functions \\='(\"cetz.canvas\" \"diagram\"))
-
-Each name is written as in the calls, without the #: after
-#import \"@preview/cetz:0.4.2\": canvas, it is \"canvas\".  Functions of
-your own that draw may be listed too.
-
-Only calls in the text itself are drawn, as in #diagram(...), not those
-within other code, as in #figure(diagram(...)), nor those in the body of
-a function or loop.  Equations in a drawing are part of its image.
-Used in Typst buffers only.  Takes effect at the next refresh."
-  :type '(repeat (string :tag "Function"))
-  :group 'typst-overlay
-  :package-version '(typst-overlay . "0.11.0"))
 
 (defcustom typst-overlay-idle-refresh-delay 0.25
   "Seconds Emacs must be idle after an edit before overlays refresh.
@@ -341,19 +322,64 @@ returned in document order."
   (typst-overlay--span-render-node (treesit-node-start node)
                                    (treesit-node-end node)))
 
-(defun typst-overlay--drawing-p (code)
-  "Return non-nil if the `code' node CODE is a call to draw.
-That is a call of one of `typst-overlay-drawing-functions'.  A call
-with content after its arguments, as in #canvas(...)[...], is a call
-of the call before the content, so the name is that of the innermost."
+(defconst typst-overlay--drawing-packages
+  '(("cetz" . "canvas") ("fletcher" . "diagram"))
+  "Typst packages that draw: (PACKAGE . FUNCTION), FUNCTION being what draws.")
+
+(defun typst-overlay--drawing-names (captures)
+  "Return the names the buffer's imports give to functions that draw.
+Those are the functions of `typst-overlay--drawing-packages', as they
+are called after the imports in markup: \"cetz.canvas\" after
+#import \"@preview/cetz:0.4.2\", and \"canvas\" after
+#import \"@preview/cetz:0.4.2\": canvas.  CAPTURES are those of
+`typst-overlay--query-nodes'."
+  (let (modules names)
+    (pcase-dolist (`(,type . ,node) captures)
+      (when-let* (((eq type 'import))
+                  ((equal (treesit-node-type (treesit-node-parent node)) "code"))
+                  (source (treesit-node-child-by-field-name node "import"))
+                  (text (treesit-node-text source t))
+                  ;; (MODULE . FUNCTION), of a package or a module of one
+                  ;; imported before, as in #import cetz: canvas.
+                  (drawing (if (string-match "\\`\"@[^/]+/\\([^:]+\\):" text)
+                               (assoc (match-string 1 text)
+                                      typst-overlay--drawing-packages)
+                             (assoc text modules))))
+        (let ((function (cdr drawing))
+              (items (cdr (treesit-node-children node t)))
+              (module nil))
+          (if (null items)
+              (setq module (car drawing))
+            (dolist (item items)
+              (pcase (treesit-node-type item)
+                ("as" (setq module (treesit-node-text (treesit-node-child item 0 t) t)))
+                ("wildcard" (push function names))
+                ;; One of NAME, NAME as OTHER, and MODULE.NAME.
+                ("binding"
+                 (let* ((parts (treesit-node-children item t))
+                        (as (car (last parts))))
+                   (cond
+                    ((not (equal (treesit-node-text (car parts) t) function)))
+                    ((null (cdr parts)) (push function names))
+                    ((equal (treesit-node-type as) "as")
+                     (push (treesit-node-text (treesit-node-child as 0 t) t)
+                           names))))))))
+          (when module
+            (push (cons module function) modules)
+            (push (concat module "." function) names)))))
+    names))
+
+(defun typst-overlay--drawing-p (code names)
+  "Return non-nil if the `code' node CODE is a call of one of NAMES.
+A call with content after its arguments, as in #canvas(...)[...], is a
+call of the call before the content, so the name is that of the
+innermost."
   (let ((node (treesit-node-child code 0 t))
         (call nil))
     (while (and node (equal (treesit-node-type node) "call"))
       (setq call t
             node (treesit-node-child-by-field-name node "item")))
-    (and call node
-         (member (treesit-node-text node t) typst-overlay-drawing-functions)
-         t)))
+    (and call node (member (treesit-node-text node t) names) t)))
 
 (defun typst-overlay--collect-render-nodes (captures first-error)
   "Collect the math, and the calls to draw, that should be rendered.
@@ -362,9 +388,9 @@ CAPTURES are those of `typst-overlay--query-nodes'.  Nodes at or after
 FIRST-ERROR, the first parse error, are skipped.
 
 They include every `math` node, and every `code` node, of which only
-those that `typst-overlay--drawing-p' accepts are considered.  Both can
-appear in normal document content and inside `code` blocks.  We only
-want those that are part of rendered content.
+calls that draw are considered, see `typst-overlay--drawing-names'.
+Both can appear in normal document content and inside `code` blocks.
+We only want those that are part of rendered content.
 
 For each node, we walk up its parent chain:
 
@@ -390,15 +416,16 @@ outermost one."
                            (cons (treesit-node-start (cdr cap))
                                  (treesit-node-end (cdr cap))))
                          (seq-filter (lambda (cap) (eq (car cap) 'binder)) captures)))
+        (names (typst-overlay--drawing-names captures))
         ;; End of the last outermost node.  Captures are in document
         ;; order, so one that starts before it is nested in that node.
         (outer-end 0)
         result)
     (dolist (cap (seq-filter (lambda (cap)
                                (or (eq (car cap) 'math)
-                                   (and typst-overlay-drawing-functions
+                                   (and names
                                         (eq (car cap) 'code)
-                                        (typst-overlay--drawing-p (cdr cap)))))
+                                        (typst-overlay--drawing-p (cdr cap) names))))
                              captures))
       (let* ((node (cdr cap))
              (node-beg (treesit-node-start node))
@@ -445,11 +472,12 @@ outermost one."
   unfinished)  ;; (BEG . END) regions whose math may be missing or misread
 
 (defun typst-overlay--query-nodes (root)
-  "Return the `code', `math' and `binder' nodes under ROOT, as query captures.
+  "Return the nodes under ROOT that matter, as query captures.
+Those are its `code', `math', `import' and `binder' nodes.
 A binder binds variables for the code in its body: a function, written
 as `x => ...' or `#let f(x) = ...', or a `for' or `while' loop.  All
 are found in one pass, as each query walks the whole tree."
-  (treesit-query-capture root '((code) @code (math) @math
+  (treesit-query-capture root '((code) @code (math) @math (import) @import
                                 (lambda) @binder (for) @binder (while) @binder
                                 (let pattern: (call)) @binder)))
 
