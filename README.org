@@ -86,6 +86,8 @@ Calls that draw, such as those of [[https://typst.app/universe/package/cetz][CeT
 #+begin_src emacs-lisp
   (setq typst-overlay-drawing-functions '("cetz.canvas" "diagram"))
 #+end_src
+[[file:images/drawings.gif]]
+
 Write each name as in the calls, without the =#=: after =#import "@preview/cetz:0.4.2": canvas=, it is ="canvas"=. Your own functions can be listed too, such as a =#let fig(x) = ...= that draws, called as =#fig(1)=. A change takes effect at the next refresh.
 
 A drawing is one image, so the equations in it get none of their own, and point anywhere inside it shows its source. Some drawings are not drawn:
