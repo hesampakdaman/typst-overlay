@@ -433,7 +433,7 @@ outermost one."
     (nreverse result)))
 
 (defun typst-overlay--sort-render-nodes (nodes)
-  "Sort math NODES by buffer position."
+  "Sort render NODES by buffer position."
   (sort nodes
         (lambda (a b)
           (< (typst-overlay-render-node-beg a)
@@ -1458,17 +1458,28 @@ from DIR are made absolute in ROOT, see `typst-overlay--root-paths'."
 (defun typst-overlay--job-block (element prelude)
   "Return a Typst block rendering ELEMENT with PRELUDE.
 PRELUDE is from `typst-overlay--job-prelude'.  The block ends in a
-newline."
-  (concat "#[\n"
-          prelude
-          ;; Number each equation as if compiled on its own.
-          "#counter(math.equation).update(0)\n"
-          ;; On the same lines as the equation, so line
-          ;; numbers in its errors still point at it.
-          "#let typst-overlay-math = [" (typst-overlay-element-text element) "]\n"
-          "#typst-overlay-math\n"
-          "#typst-overlay-depth(typst-overlay-math)\n"
-          "]\n"))
+newline.
+
+Equations are measured by their ink, but a drawing lays out its labels
+by Typst's default text edges, as in the document.  Typst lets inline
+equations reach beyond those, by up to 0.455em, so a drawing gets room
+above and below for labels at its edge, or they would be cut off."
+  (let ((drawing (string-prefix-p "#" (typst-overlay-element-text element))))
+    (concat
+     "#[\n"
+     (and drawing
+          "#set text(top-edge: \"cap-height\", bottom-edge: \"baseline\")\n")
+     prelude
+     ;; Number each equation as if compiled on its own.
+     "#counter(math.equation).update(0)\n"
+     ;; On the same lines as the equation, so line
+     ;; numbers in its errors still point at it.
+     "#let typst-overlay-math = [" (typst-overlay-element-text element) "]\n"
+     (if drawing
+         "#pad(y: 4pt, typst-overlay-math)\n"
+       (concat "#typst-overlay-math\n"
+               "#typst-overlay-depth(typst-overlay-math)\n"))
+     "]\n")))
 
 (defun typst-overlay--prelude-check (prelude)
   "Return Typst code that evaluates PRELUDE and draws nothing.

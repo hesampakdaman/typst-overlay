@@ -88,7 +88,16 @@ Calls that draw, such as those of [[https://typst.app/universe/package/cetz][CeT
 #+end_src
 Write each name as in the calls, without the =#=: after =#import "@preview/cetz:0.4.2": canvas=, it is ="canvas"=. Your own functions can be listed too, such as a =#let fig(x) = ...= that draws, called as =#fig(1)=. A change takes effect at the next refresh.
 
-A drawing is one image, so the equations in it get none of their own, and point anywhere inside it shows its source. As with equations, drawings in the body of a function or loop are left as source. So are those within other code: =#figure(diagram(...))= is not drawn, but =#align(center)[#diagram(...)]= is. Typst downloads packages when they are first used; if that failed, =C-u M-x typst-overlay-refresh= tries again.
+A drawing is one image, so the equations in it get none of their own, and point anywhere inside it shows its source. Some drawings are not drawn:
+- Those in the body of a function or loop, as for equations.
+- Those within other code, as in =#figure(diagram(...))=; equations in them are still rendered on their own. Written in a content block, as in =#align(center)[#diagram(...)]=, they are drawn.
+
+What to know about how they look:
+- Only the =#set= rules for math are applied, as for equations. Other rules, such as =#set text(...)=, go in =typst-overlay-extra-prelude=.
+- Black is drawn in the color of your text, and other colors are kept. So in a dark theme, a label on a white or light fill is hard to read.
+- Files a drawing reads itself, as with =read("data.csv")=, are not watched, and are looked up from the root of the project. =C-u M-x typst-overlay-refresh= draws it again after they change. Files imported with =#import= before the drawing have neither problem.
+
+Typst downloads packages when they are first used; if that failed, =C-u M-x typst-overlay-refresh= tries again.
 
 ** Cache
 Rendered equations are saved as SVG files in =typst-overlay-cache-directory=, by default =~/.cache/typst-overlay/= (=~/Library/Caches/typst-overlay/= on macOS, =%LOCALAPPDATA%\typst-overlay\= on Windows), so reopening a file shows them without compiling again. Nothing is written next to your files. Each folder of files gets its own folder there, named after its path as for backup files: =/home/me/notes/= becomes =!home!me!notes!=. Buffers without a file, such as those of =org-capture=, use their own folder's. After typst is upgraded, equations are compiled again as they are shown, as the new version may draw them differently; an upgrade made while Emacs runs is noticed once it is restarted, or by =C-u M-x typst-overlay-refresh=. Images not shown for =typst-overlay-cache-max-age= days, 30 by default, are deleted, checked at most once a day while Emacs is idle; set it to =nil= to keep them.

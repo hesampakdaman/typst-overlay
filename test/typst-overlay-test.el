@@ -221,6 +221,7 @@ The case name is part of the compared value so failures show it."
     ("in a for loop" "#for i in range(3) [#diagram($i$)]" () ())
     ("in a while loop" "#while false [#diagram($w$)]" () ())
     ("in a code block" "#{ diagram($x$) }" () ())
+    ("after a parse error" "$a$\n#let broken = (\n#diagram($x$)" ("$a$") ("$a$"))
     ("unfinished" "$a$ and #diagram($x$, edge(\"->\")\n\nText $b$" ("$a$") ("$a$")))
   "Drawing cases: (NAME INPUT EXPECTED-OFF EXPECTED-ON).")
 
@@ -542,6 +543,17 @@ Return its record.  EDIT is as in `typst-overlay-test--relocate-cases'."
           (should (equal (line (- (typst-overlay-job-lines-end second) 3)) "$]"))
           (should (equal (line (typst-overlay-job-lines-end second)) "]")))))))
 
+(ert-deftest typst-overlay-test-job-block-drawing ()
+  "Only drawings get Typst's default text edges, and room for their labels."
+  (pcase-dolist (`(,text ,drawing) '(("$x$" nil) ("#diagram($x$)" t)))
+    (let ((block (typst-overlay--job-block (typst-overlay-test--element 1 text)
+                                           "#let k = 1\n")))
+      (should (eq drawing (string-prefix-p "#[\n#set text(top-edge: \"cap-height\""
+                                           block)))
+      (should (eq drawing (and (string-search "#pad(" block) t)))
+      (should (eq (not drawing)
+                  (and (string-search "#typst-overlay-depth(" block) t))))))
+
 (ert-deftest typst-overlay-test-root-paths ()
   "Relative import paths are rewritten from the project root."
   (cl-flet ((rebase (prelude)
@@ -647,7 +659,7 @@ MESSAGE is the error it reports there."
 (defun typst-overlay-test--source-equations (source)
   "Return the equation texts in batch SOURCE, one per page, in order."
   (let ((start 0) equations)
-    (while (string-match "^#let typst-overlay-math = \\[\\(\\(?:.\\|\n\\)*?\\)]\n#typst-overlay-math$"
+    (while (string-match "^#let typst-overlay-math = \\[\\(\\(?:.\\|\n\\)*?\\)]\n#\\(?:pad(y: 4pt, typst-overlay-math)\\|typst-overlay-math\\)$"
                          source start)
       (push (match-string 1 source) equations)
       (setq start (match-end 0)))
@@ -1295,6 +1307,9 @@ A failure shows what had been typed when other equations changed."
      ("#diagram($y$)") ("$a$" "#diagram($y$)"))
     ("definition edited: only the drawing using it is compiled"
      "#let k = 1\n\n$a$ and #diagram($k$)" ((replace "k = 1" "k = 2"))
+     ("#diagram($k$)") ("$a$" "#diagram($k$)"))
+    ("definition in its block edited: only it is compiled"
+     "$a$ #box[#let k = 1\n#diagram($k$)]" ((replace "k = 1" "k = 2"))
      ("#diagram($k$)") ("$a$" "#diagram($k$)"))
     ("broken equation in it: it fails as a whole"
      "$a$ and #diagram($x$)" ((replace "$x$" "$BAD$"))

@@ -22,7 +22,7 @@ Every refresh works from scratch at the top and does as little as it can at the 
 
 The point of this shape is that typing anywhere in a large document costs one tree-sitter pass and some hashing, and compiles only the equations whose cache key is new.
 
-Below, "equation" stands for anything that is rendered. A drawing, such as a CeTZ or Fletcher call, differs from one only in how the analyzer finds it.
+Below, "equation" stands for anything that is rendered. A drawing, such as a CeTZ or Fletcher call, differs from one only in how the analyzer finds it and in the block it is compiled in (=typst-overlay--job-block=), which has Typst's default text edges and room for labels.
 
 ** Code map
 Everything lives in =typst-overlay.el=, divided by =;; heading= comments, in pipeline order. The sections below follow them.
