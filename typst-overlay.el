@@ -303,24 +303,24 @@ returned in document order."
           (push (typst-overlay--make-code-node node parent) result))))
     (nreverse result)))
 
-(cl-defstruct typst-overlay-math-node
+(cl-defstruct typst-overlay-render-node
   beg
   end
   text
   text-hash)
 
-(defun typst-overlay--span-math-node (beg end)
-  "Return a math node for the text from BEG to END."
+(defun typst-overlay--span-render-node (beg end)
+  "Return a render node for the text from BEG to END."
   (let ((text (buffer-substring-no-properties beg end)))
-    (make-typst-overlay-math-node :beg beg :end end
-                                  :text text :text-hash (md5 text))))
+    (make-typst-overlay-render-node :beg beg :end end
+                                    :text text :text-hash (md5 text))))
 
-(defun typst-overlay--make-math-node (node)
-  "Return a `typst-overlay-math-node' for the tree-sitter NODE."
-  (typst-overlay--span-math-node (treesit-node-start node)
-                                 (treesit-node-end node)))
+(defun typst-overlay--make-render-node (node)
+  "Return a `typst-overlay-render-node' for the tree-sitter NODE."
+  (typst-overlay--span-render-node (treesit-node-start node)
+                                   (treesit-node-end node)))
 
-(defun typst-overlay--collect-math-nodes (captures first-error)
+(defun typst-overlay--collect-render-nodes (captures first-error)
   "Collect math nodes that should be rendered.
 
 CAPTURES are those of `typst-overlay--query-nodes'.  Math at or after
@@ -389,19 +389,19 @@ Math nodes that appear after a parse error in the document are excluded."
                                       (and (< (car binder) node-beg)
                                            (<= (treesit-node-end node) (cdr binder))))
                                     binders)))
-            (push (typst-overlay--make-math-node node) result)))))
+            (push (typst-overlay--make-render-node node) result)))))
     (nreverse result)))
 
-(defun typst-overlay--sort-math-nodes (nodes)
+(defun typst-overlay--sort-render-nodes (nodes)
   "Sort math NODES by buffer position."
   (sort nodes
         (lambda (a b)
-          (< (typst-overlay-math-node-beg a)
-             (typst-overlay-math-node-beg b)))))
+          (< (typst-overlay-render-node-beg a)
+             (typst-overlay-render-node-beg b)))))
 
 (cl-defstruct typst-overlay-analysis
   code-nodes
-  math-nodes
+  render-nodes
   unfinished)  ;; (BEG . END) regions whose math may be missing or misread
 
 (defun typst-overlay--query-nodes (root)
@@ -423,7 +423,7 @@ are found in one pass, as each query walks the whole tree."
 
 (defun typst-overlay--analyze-typst ()
   "Analyze the current Typst buffer using tree-sitter.
-Return a `typst-overlay-analysis' with its code nodes and math nodes.
+Return a `typst-overlay-analysis' with its code nodes and render nodes.
 
 A syntax error in one equation usually makes tree-sitter give up on
 the rest of the document, or read the rest of the document as part of
@@ -443,10 +443,10 @@ so they are compiled and underlined with their error."
          (first-error (if repair (typst-overlay--first-error root) first-error)))
     (make-typst-overlay-analysis
      :code-nodes (typst-overlay--collect-code-nodes captures)
-     :math-nodes (typst-overlay--sort-math-nodes
-                  (nconc (typst-overlay--collect-math-nodes captures first-error)
+     :render-nodes (typst-overlay--sort-render-nodes
+                  (nconc (typst-overlay--collect-render-nodes captures first-error)
                          (mapcar (pcase-lambda (`(,beg . ,end))
-                                   (typst-overlay--span-math-node beg end))
+                                   (typst-overlay--span-render-node beg end))
                                  (cdr repair))))
      :unfinished (and first-error (list (cons (point-min) (point-max)))))))
 
@@ -715,7 +715,7 @@ took the opening $ of the next one.
 
 Preludes come from Typst export blocks, see
 `typst-overlay--org-code-nodes'."
-  (let (math-nodes unfinished)
+  (let (render-nodes unfinished)
     (save-excursion
       (goto-char (point-min))
       (while (search-forward "$" nil t)
@@ -738,7 +738,7 @@ Preludes come from Typst export blocks, see
                               '(?0 ?1 ?2 ?3 ?4 ?5 ?6 ?7 ?8 ?9)))
                    (not (typst-overlay--org-in-code-p beg)))
               (progn
-                (push (typst-overlay--span-math-node beg end) math-nodes)
+                (push (typst-overlay--span-render-node beg end) render-nodes)
                 (goto-char end))
             (unless (or end
                         (typst-overlay--escaped-p beg)
@@ -748,7 +748,7 @@ Preludes come from Typst export blocks, see
             (goto-char (1+ beg))))))
     (make-typst-overlay-analysis
      :code-nodes (typst-overlay--org-code-nodes)
-     :math-nodes (nreverse math-nodes)
+     :render-nodes (nreverse render-nodes)
      :unfinished unfinished)))
 
 ;; snapshot
@@ -780,19 +780,19 @@ changes with every build of typst from source."
                      (car (process-lines-ignore-status "typst" "--version")))
                 ""))))
 
-(defun typst-overlay--make-element (math-node prelude-code-nodes &optional preludes)
-  "Build an element from MATH-NODE and PRELUDE-CODE-NODES.
+(defun typst-overlay--make-element (render-node prelude-code-nodes &optional preludes)
+  "Build an element from RENDER-NODE and PRELUDE-CODE-NODES.
 The cache key also covers `typst-overlay-extra-prelude' and the files
 it imports, the fonts typst may use, the version of typst and
 `typst-overlay--render-version'.
 
 PRELUDES, if non-nil, is a hash table from `typst-overlay--prelude-table'
 that keeps each prelude's text and hash, so a prelude shared by many
-math nodes is built and hashed once."
+render nodes is built and hashed once."
   (pcase-let* ((preludes (or preludes (typst-overlay--prelude-table)))
                (`(,prelude-text . ,prelude-hash)
                 (typst-overlay--prelude prelude-code-nodes preludes))
-               (cache-key (md5 (concat (typst-overlay-math-node-text-hash math-node)
+               (cache-key (md5 (concat (typst-overlay-render-node-text-hash render-node)
                                        prelude-hash
                                        (md5 (concat typst-overlay-extra-prelude
                                                     (typst-overlay--imports-hash
@@ -807,9 +807,9 @@ math nodes is built and hashed once."
                                             (md5 (string-join (typst-overlay--font-args)
                                                               "\0")))))))
     (make-typst-overlay-element
-     :beg (typst-overlay-math-node-beg math-node)
-     :end (typst-overlay-math-node-end math-node)
-     :text (typst-overlay-math-node-text math-node)
+     :beg (typst-overlay-render-node-beg render-node)
+     :end (typst-overlay-render-node-end render-node)
+     :text (typst-overlay-render-node-text render-node)
      :prelude-text prelude-text
      :prelude-hash prelude-hash
      :cache-key cache-key)))
@@ -884,13 +884,13 @@ Relative #import paths are from there."
   "Return the full prelude source for CODE-NODES."
   (mapconcat #'typst-overlay-code-node-text code-nodes "\n\n"))
 
-(defun typst-overlay--collect-prelude-code-nodes (math-node code-nodes)
-  "Return the CODE-NODES that are in MATH-NODE's prelude.
+(defun typst-overlay--collect-prelude-code-nodes (render-node code-nodes)
+  "Return the CODE-NODES that are in RENDER-NODE's prelude.
 CODE-NODES are those that satisfy `typst-overlay--prelude-code-node-p'.
 One contributes to the prelude if:
-- it appears before the math node in the buffer,
-- the math node is within its scope, if it has one, and
-- the math node uses the name it defines, directly or through other
+- it appears before the render node in the buffer,
+- the render node is within its scope, if it has one, and
+- the render node uses the name it defines, directly or through other
   code in the prelude, or it is not known to define a name, as
   #import and #set.
 
@@ -900,14 +900,14 @@ math, $f_norm$ and $norm-x$ both use `norm'.  That may keep code that
 is not needed, but never leaves out code that is.
 
 The result is returned in document order."
-  (let* ((math-beg (typst-overlay-math-node-beg math-node))
-         (texts (list (typst-overlay-math-node-text math-node)))
+  (let* ((render-beg (typst-overlay-render-node-beg render-node))
+         (texts (list (typst-overlay-render-node-text render-node)))
          result)
     ;; From last to first, as code only sees the definitions before it.
     (dolist (code-node (reverse code-nodes))
-      (when (and (< (typst-overlay-code-node-beg code-node) math-beg)
+      (when (and (< (typst-overlay-code-node-beg code-node) render-beg)
                  (let ((scope (typst-overlay-code-node-scope code-node)))
-                   (or (null scope) (< math-beg (cdr scope))))
+                   (or (null scope) (< render-beg (cdr scope))))
                  (let ((name (typst-overlay-code-node-name code-node)))
                    (or (null name)
                        ;; Not `seq-some', which is slow to call this often.
@@ -934,21 +934,21 @@ would be drawn next to every display equation."
 
 (defun typst-overlay--snapshot (analysis)
   "Return the elements for ANALYSIS, in document order.
-Each math node becomes an element paired with its prelude code."
+Each render node becomes an element paired with its prelude code."
   (let* ((code-nodes (typst-overlay-analysis-code-nodes analysis))
-         (math-nodes (typst-overlay-analysis-math-nodes analysis))
-         ;; Once, rather than for every math node.
+         (render-nodes (typst-overlay-analysis-render-nodes analysis))
+         ;; Once, rather than for every render node.
          (prelude-code-nodes (seq-filter #'typst-overlay--prelude-code-node-p
                                          code-nodes))
          (preludes (typst-overlay--prelude-table))
          elements)
-    (dolist (math-node math-nodes)
+    (dolist (render-node render-nodes)
       (let* ((prelude-nodes
               (typst-overlay--collect-prelude-code-nodes
-               math-node prelude-code-nodes))
+               render-node prelude-code-nodes))
              (element
               (typst-overlay--make-element
-               math-node prelude-nodes preludes)))
+               render-node prelude-nodes preludes)))
         (push element elements)))
     (nreverse elements)))
 

@@ -32,13 +32,13 @@ Also check that each node's region contains exactly its text."
     (funcall setup)
     (let ((analysis (funcall typst-overlay--analyzer)))
       (mapcar (lambda (node)
-                (let ((text (typst-overlay-math-node-text node)))
+                (let ((text (typst-overlay-render-node-text node)))
                   (should (equal (buffer-substring-no-properties
-                                  (typst-overlay-math-node-beg node)
-                                  (typst-overlay-math-node-end node))
+                                  (typst-overlay-render-node-beg node)
+                                  (typst-overlay-render-node-end node))
                                  text))
                   text))
-              (typst-overlay-analysis-math-nodes analysis)))))
+              (typst-overlay-analysis-render-nodes analysis)))))
 
 (defun typst-overlay-test--run-cases (setup cases)
   "Check every case in CASES, preparing each buffer with SETUP.
@@ -290,7 +290,7 @@ from every $ made a refresh grow with the square of its rows."
                   (lambda (beg limit)
                     (cl-incf parsed (- limit beg))
                     (funcall math-end beg limit))))
-        (should (= (length (typst-overlay-analysis-math-nodes
+        (should (= (length (typst-overlay-analysis-render-nodes
                             (typst-overlay--analyze-org)))
                    100)))
       (should (< parsed (* 2 (buffer-size)))))))
@@ -345,10 +345,10 @@ Return the `user-error' message and whether the mode stayed on."
   "Return an element for TEXT starting at BEG.
 PRELUDE, if non-nil, is the code of its prelude."
   (typst-overlay--make-element
-   (make-typst-overlay-math-node :beg beg
-                                 :end (+ beg (length text))
-                                 :text text
-                                 :text-hash (md5 text))
+   (make-typst-overlay-render-node :beg beg
+                                   :end (+ beg (length text))
+                                   :text text
+                                   :text-hash (md5 text))
    (and prelude
         (list (make-typst-overlay-code-node :beg 1 :end (1+ (length prelude))
                                             :text prelude)))))
