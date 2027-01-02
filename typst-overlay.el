@@ -23,6 +23,8 @@
 ;; blocks before it).  Both use the Typst tree-sitter grammar to find
 ;; equations.
 ;;
+;; In Typst buffers, CeTZ and Fletcher drawings are rendered too.
+;;
 ;; Usage:
 ;;
 ;;   M-x typst-overlay-mode          enable in the current buffer
@@ -320,56 +322,121 @@ returned in document order."
   (typst-overlay--span-render-node (treesit-node-start node)
                                    (treesit-node-end node)))
 
+(defconst typst-overlay--drawing-packages
+  '(("cetz" . "canvas") ("fletcher" . "diagram"))
+  "Typst packages that draw: (PACKAGE . FUNCTION), FUNCTION being what draws.")
+
+(defun typst-overlay--drawing-names (captures)
+  "Return the names the buffer's imports give to functions that draw.
+Those are the functions of `typst-overlay--drawing-packages', as they
+are called after the imports in markup: \"cetz.canvas\" after
+#import \"@preview/cetz:0.4.2\", and \"canvas\" after
+#import \"@preview/cetz:0.4.2\": canvas.  CAPTURES are those of
+`typst-overlay--query-nodes'."
+  (let (modules names)
+    (pcase-dolist (`(,type . ,node) captures)
+      (when-let* (((eq type 'import))
+                  ((equal (treesit-node-type (treesit-node-parent node)) "code"))
+                  (source (treesit-node-child-by-field-name node "import"))
+                  (text (treesit-node-text source t))
+                  ;; (MODULE . FUNCTION), of a package or a module of one
+                  ;; imported before, as in #import cetz: canvas.
+                  (drawing (if (string-match "\\`\"@[^/]+/\\([^:]+\\):" text)
+                               (assoc (match-string 1 text)
+                                      typst-overlay--drawing-packages)
+                             (assoc text modules))))
+        (let ((function (cdr drawing))
+              (items (cdr (treesit-node-children node t)))
+              (module nil))
+          (if (null items)
+              (setq module (car drawing))
+            (dolist (item items)
+              (pcase (treesit-node-type item)
+                ("as" (setq module (treesit-node-text (treesit-node-child item 0 t) t)))
+                ("wildcard" (push function names))
+                ;; One of NAME, NAME as OTHER, and MODULE.NAME.
+                ("binding"
+                 (let* ((parts (treesit-node-children item t))
+                        (as (car (last parts))))
+                   (cond
+                    ((not (equal (treesit-node-text (car parts) t) function)))
+                    ((null (cdr parts)) (push function names))
+                    ((equal (treesit-node-type as) "as")
+                     (push (treesit-node-text (treesit-node-child as 0 t) t)
+                           names))))))))
+          (when module
+            (push (cons module function) modules)
+            (push (concat module "." function) names)))))
+    names))
+
+(defun typst-overlay--drawing-p (code names)
+  "Return non-nil if the `code' node CODE is a call of one of NAMES.
+A call with content after its arguments, as in #canvas(...)[...], is a
+call of the call before the content, so the name is that of the
+innermost."
+  (let ((node (treesit-node-child code 0 t))
+        (call nil))
+    (while (and node (equal (treesit-node-type node) "call"))
+      (setq call t
+            node (treesit-node-child-by-field-name node "item")))
+    (and call node (member (treesit-node-text node t) names) t)))
+
 (defun typst-overlay--collect-render-nodes (captures first-error)
-  "Collect math nodes that should be rendered.
+  "Collect the math, and the calls to draw, that should be rendered.
 
-CAPTURES are those of `typst-overlay--query-nodes'.  Math at or after
-FIRST-ERROR is skipped.
+CAPTURES are those of `typst-overlay--query-nodes'.  Nodes at or after
+FIRST-ERROR, the first parse error, are skipped.
 
-They include every `math` node.  However, math can appear
-both in normal document content and inside `code` blocks.  We only want
-math that is part of rendered content.
+They include every `math` node, and every `code` node, of which only
+calls that draw are considered, see `typst-overlay--drawing-names'.
+Both can appear in normal document content and inside `code` blocks.
+We only want those that are part of rendered content.
 
-For each math node, we walk up its parent chain:
+For each node, we walk up its parent chain:
 
 - If we encounter a `content` node first, we include it.
-- If we encounter a `code` node first, we exclude it, unless the math
-  is an argument of a call written in markup, as in `#table($x$)':
+- If we encounter a `code` node first, we exclude it, unless it is math
+  that is an argument of a call written in markup, as in `#table($x$)':
   then there are only `call`, `group` and `tagged` nodes in between.
 - If neither is found (unexpected/edge case), we include it by default.
 
-This effectively selects math expressions that belong to the document
-body rather than programmatic code, whose variables may have no value
-until it runs.
+This effectively selects what belongs to the document body rather than
+programmatic code, whose variables may have no value until it runs.
 
-Math in the body of a function or loop is excluded too, wherever it
+Nodes in the body of a function or loop are excluded too, wherever it
 is, as in `n => [$d_#n$]' or `#for i in xs [$i$]': its variables only
-have values when the function is called, so it cannot be rendered on
-its own.  Those are the `binder' captures, see `typst-overlay--query-nodes'.
+have values when the function is called, so they cannot be rendered on
+their own.  Those are the `binder' captures, see
+`typst-overlay--query-nodes'.
 
-Math nested in other math, as in `$ x #[where $y$] $', is excluded:
-it is drawn as part of the outermost equation.
-
-Math nodes that appear after a parse error in the document are excluded."
+Nodes nested in others, as in `$ x #[where $y$] $' or
+`#diagram($ A -> B $)', are excluded: they are drawn as part of the
+outermost one."
   (let ((binders (mapcar (lambda (cap)
                            (cons (treesit-node-start (cdr cap))
                                  (treesit-node-end (cdr cap))))
                          (seq-filter (lambda (cap) (eq (car cap) 'binder)) captures)))
-        ;; End of the last outermost math.  Captures are in document
-        ;; order, so math that starts before it is nested in that math.
+        (names (typst-overlay--drawing-names captures))
+        ;; End of the last outermost node.  Captures are in document
+        ;; order, so one that starts before it is nested in that node.
         (outer-end 0)
         result)
-    (dolist (cap (seq-filter (lambda (cap) (eq (car cap) 'math)) captures))
+    (dolist (cap (seq-filter (lambda (cap)
+                               (or (eq (car cap) 'math)
+                                   (and names
+                                        (eq (car cap) 'code)
+                                        (typst-overlay--drawing-p (cdr cap) names))))
+                             captures))
       (let* ((node (cdr cap))
              (node-beg (treesit-node-start node))
              (parent (treesit-node-parent node))
-             (argument t)
+             (argument (eq (car cap) 'math))
              (include nil)
              (done nil))
         (when (and (>= node-beg outer-end)
                    (setq outer-end (treesit-node-end node))
                    (or (null first-error) (< node-beg first-error)))
-          ;; Walk up to decide whether this math node lives in `content`
+          ;; Walk up to decide whether this node lives in `content`
           ;; or is an argument (include), or is in other `code` (exclude).
           (while (and parent (not done))
             (pcase (treesit-node-type parent)
@@ -384,7 +451,7 @@ Math nodes that appear after a parse error in the document are excluded."
             (setq parent (treesit-node-parent parent)))
           (when (and (or include (not done))
                      ;; Comparing with the few binders is much faster than
-                     ;; walking up to the root from every math node.
+                     ;; walking up to the root from every node.
                      (not (seq-some (lambda (binder)
                                       (and (< (car binder) node-beg)
                                            (<= (treesit-node-end node) (cdr binder))))
@@ -393,7 +460,7 @@ Math nodes that appear after a parse error in the document are excluded."
     (nreverse result)))
 
 (defun typst-overlay--sort-render-nodes (nodes)
-  "Sort math NODES by buffer position."
+  "Sort render NODES by buffer position."
   (sort nodes
         (lambda (a b)
           (< (typst-overlay-render-node-beg a)
@@ -405,11 +472,12 @@ Math nodes that appear after a parse error in the document are excluded."
   unfinished)  ;; (BEG . END) regions whose math may be missing or misread
 
 (defun typst-overlay--query-nodes (root)
-  "Return the `code', `math' and `binder' nodes under ROOT, as query captures.
+  "Return the nodes under ROOT that matter, as query captures.
+Those are its `code', `math', `import' and `binder' nodes.
 A binder binds variables for the code in its body: a function, written
 as `x => ...' or `#let f(x) = ...', or a `for' or `while' loop.  All
 are found in one pass, as each query walks the whole tree."
-  (treesit-query-capture root '((code) @code (math) @math
+  (treesit-query-capture root '((code) @code (math) @math (import) @import
                                 (lambda) @binder (for) @binder (while) @binder
                                 (let pattern: (call)) @binder)))
 
@@ -432,7 +500,8 @@ either, it is parsed again with its broken equations blanked out, see
 `typst-overlay--repair-parse'.  If that leaves errors, as while a call
 or an equation is being typed, the whole buffer is unfinished: they may
 start anywhere before the first.  The broken equations are returned too,
-so they are compiled and underlined with their error."
+so they are compiled and underlined with their error, except those in
+a drawing, which then fails as a whole."
   (let* ((root (treesit-parser-root-node (treesit-parser-create 'typst)))
          (captures (typst-overlay--query-nodes root))
          (first-error (typst-overlay--first-error root))
@@ -440,14 +509,23 @@ so they are compiled and underlined with their error."
                       (typst-overlay--repair-parse)))
          (root (if repair (car repair) root))
          (captures (if repair (typst-overlay--query-nodes root) captures))
-         (first-error (if repair (typst-overlay--first-error root) first-error)))
+         (first-error (if repair (typst-overlay--first-error root) first-error))
+         (render-nodes (typst-overlay--collect-render-nodes captures first-error))
+         (broken (seq-remove
+                  (lambda (span)
+                    (seq-some (lambda (node)
+                                (< (typst-overlay-render-node-beg node)
+                                   (car span)
+                                   (typst-overlay-render-node-end node)))
+                              render-nodes))
+                  (cdr repair))))
     (make-typst-overlay-analysis
      :code-nodes (typst-overlay--collect-code-nodes captures)
      :render-nodes (typst-overlay--sort-render-nodes
-                  (nconc (typst-overlay--collect-render-nodes captures first-error)
-                         (mapcar (pcase-lambda (`(,beg . ,end))
-                                   (typst-overlay--span-render-node beg end))
-                                 (cdr repair))))
+                    (nconc render-nodes
+                           (mapcar (pcase-lambda (`(,beg . ,end))
+                                     (typst-overlay--span-render-node beg end))
+                                   broken)))
      :unfinished (and first-error (list (cons (point-min) (point-max)))))))
 
 (defvar typst-overlay--repair-buffer nil
@@ -1408,17 +1486,28 @@ from DIR are made absolute in ROOT, see `typst-overlay--root-paths'."
 (defun typst-overlay--job-block (element prelude)
   "Return a Typst block rendering ELEMENT with PRELUDE.
 PRELUDE is from `typst-overlay--job-prelude'.  The block ends in a
-newline."
-  (concat "#[\n"
-          prelude
-          ;; Number each equation as if compiled on its own.
-          "#counter(math.equation).update(0)\n"
-          ;; On the same lines as the equation, so line
-          ;; numbers in its errors still point at it.
-          "#let typst-overlay-math = [" (typst-overlay-element-text element) "]\n"
-          "#typst-overlay-math\n"
-          "#typst-overlay-depth(typst-overlay-math)\n"
-          "]\n"))
+newline.
+
+Equations are measured by their ink, but a drawing lays out its labels
+by Typst's default text edges, as in the document.  Typst lets inline
+equations reach beyond those, by up to 0.455em, so a drawing gets room
+above and below for labels at its edge, or they would be cut off."
+  (let ((drawing (string-prefix-p "#" (typst-overlay-element-text element))))
+    (concat
+     "#[\n"
+     (and drawing
+          "#set text(top-edge: \"cap-height\", bottom-edge: \"baseline\")\n")
+     prelude
+     ;; Number each equation as if compiled on its own.
+     "#counter(math.equation).update(0)\n"
+     ;; On the same lines as the equation, so line
+     ;; numbers in its errors still point at it.
+     "#let typst-overlay-math = [" (typst-overlay-element-text element) "]\n"
+     (if drawing
+         "#pad(y: 4pt, typst-overlay-math)\n"
+       (concat "#typst-overlay-math\n"
+               "#typst-overlay-depth(typst-overlay-math)\n"))
+     "]\n")))
 
 (defun typst-overlay--prelude-check (prelude)
   "Return Typst code that evaluates PRELUDE and draws nothing.

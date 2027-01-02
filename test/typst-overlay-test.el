@@ -182,6 +182,96 @@ The case name is part of the compared value so failures show it."
   (typst-overlay-test--run-cases #'typst-overlay-test--setup-typst
                                  typst-overlay-test--typst-cases))
 
+;; Calls are drawn whole if the function comes from a package that draws.
+;; Otherwise only the math in them is drawn.
+
+(defconst typst-overlay-test--drawing-imports
+  "#import \"@preview/cetz:0.0.1\"\n#import \"@preview/fletcher:0.0.1\": diagram\n\n"
+  "Code before each text in the tests of drawings.")
+
+(defconst typst-overlay-test--drawing-cases
+  '(;; Drawn
+    ("nested math" "#diagram($ A -> B $) and $x$"
+     ("$ A -> B $" "$x$") ("#diagram($ A -> B $)" "$x$"))
+    ("name with a field, math in code"
+     "#cetz.canvas({\n  import cetz.draw: *\n  content((0, 0), [$x$])\n})\n$y$"
+     ("$x$" "$y$")
+     ("#cetz.canvas({\n  import cetz.draw: *\n  content((0, 0), [$x$])\n})" "$y$"))
+    ("content after the arguments" "#diagram(debug: 1)[$x$]"
+     ("$x$") ("#diagram(debug: 1)[$x$]"))
+    ("in a content block" "#align(center)[#diagram($x$)]" ("$x$") ("#diagram($x$)"))
+    ("in another drawing" "#diagram[#diagram($x$) $y$]"
+     ("$x$" "$y$") ("#diagram[#diagram($x$) $y$]"))
+    ("with a function in it" "#diagram(n => $#n$)" () ("#diagram(n => $#n$)"))
+    ("broken equation in it" "#diagram($a$, $frac(1, 2$) and $b$"
+     ("$a$" "$frac(1, 2$" "$b$") ("#diagram($a$, $frac(1, 2$)" "$b$"))
+    ("after a broken equation" "$frac(1, 2$ and #diagram($x$)"
+     ("$frac(1, 2$" "$x$") ("$frac(1, 2$" "#diagram($x$)"))
+    ;; Not drawn
+    ("in math, which is drawn" "$ x #diagram($y$) $"
+     ("$ x #diagram($y$) $") ("$ x #diagram($y$) $"))
+    ("in math that is not drawn" "#let f = $x #[#diagram($y$)]$" () ())
+    ("as an argument: its math is" "#align(center, diagram($x$))" ("$x$") ("$x$"))
+    ("other names" "#diagrams($x$) #canvas($y$) #f.diagram($z$)"
+     ("$x$" "$y$" "$z$") ("$x$" "$y$" "$z$"))
+    ("no call" "#diagram $x$" ("$x$") ("$x$"))
+    ("field of a call" "#diagram($x$).body" () ())
+    ("bound by #let" "#let d = diagram($x$)" () ())
+    ("in a function" "#let f(x) = [#diagram($x$)]" () ())
+    ("in a show rule's function" "#show heading: it => [#diagram($x$)]" () ())
+    ("in a for loop" "#for i in range(3) [#diagram($i$)]" () ())
+    ("in a while loop" "#while false [#diagram($w$)]" () ())
+    ("in a code block" "#{ diagram($x$) }" () ())
+    ("after a parse error" "$a$\n#let broken = (\n#diagram($x$)" ("$a$") ("$a$"))
+    ("unfinished" "$a$ and #diagram($x$, edge(\"->\")\n\nText $b$" ("$a$") ("$a$")))
+  "Drawing cases: (NAME INPUT EXPECTED-WITHOUT EXPECTED-WITH).
+The last two are what is found without and with
+`typst-overlay-test--drawing-imports' before INPUT.")
+
+(defconst typst-overlay-test--drawing-import-cases
+  '(("the package" "#import \"@preview/cetz:0.0.1\"\n#cetz.canvas($x$) #canvas($y$)"
+     ("#cetz.canvas($x$)" "$y$"))
+    ("the package, renamed"
+     "#import \"@preview/cetz:0.0.1\" as c\n#c.canvas($x$) #cetz.canvas($y$)"
+     ("#c.canvas($x$)" "$y$"))
+    ("the function" "#import \"@preview/cetz:0.0.1\": draw, canvas\n#canvas($x$) #cetz.canvas($y$)"
+     ("#canvas($x$)" "$y$"))
+    ("the function, renamed"
+     "#import \"@preview/cetz:0.0.1\": canvas as cv\n#cv($x$) #canvas($y$)"
+     ("#cv($x$)" "$y$"))
+    ("everything" "#import \"@preview/fletcher:0.0.1\": *\n#diagram($x$)" ("#diagram($x$)"))
+    ("both, over lines"
+     "#import \"@preview/fletcher:0.0.1\" as fl: (\n  node, // a node\n  diagram,\n)\n#diagram($x$) #fl.diagram($y$)"
+     ("#diagram($x$)" "#fl.diagram($y$)"))
+    ("from the module" "#import \"@preview/cetz:0.0.1\" as c\n#import c: canvas\n#canvas($x$)"
+     ("#canvas($x$)"))
+    ("another namespace" "#import \"@local/cetz:0.0.1\": canvas\n#canvas($x$)" ("#canvas($x$)"))
+    ;; Not drawn
+    ("another function" "#import \"@preview/cetz:0.0.1\": draw\n#draw($x$) #canvas($y$)"
+     ("$x$" "$y$"))
+    ("a function of a module" "#import \"@preview/cetz:0.0.1\": draw.canvas\n#canvas($x$)"
+     ("$x$"))
+    ("another package" "#import \"@preview/cetz-plot:0.0.1\": canvas\n#canvas($x$)" ("$x$"))
+    ("a file" "#import \"cetz.typ\": canvas\n#canvas($x$)" ("$x$"))
+    ("in code" "#{ import \"@preview/cetz:0.0.1\": canvas }\n#canvas($x$)" ("$x$"))
+    ("in a comment" "// #import \"@preview/cetz:0.0.1\": canvas\n#canvas($x$)" ("$x$")))
+  "Import cases: (NAME INPUT EXPECTED).")
+
+(ert-deftest typst-overlay-test-drawing-detection ()
+  "Calls of functions from packages that draw are drawn, in Typst buffers only."
+  (skip-unless (treesit-language-available-p 'typst))
+  (pcase-dolist (`(,name ,input ,without ,with) typst-overlay-test--drawing-cases)
+    (typst-overlay-test--run-cases
+     #'typst-overlay-test--setup-typst
+     `((,name ,input ,without)
+       (,name ,(concat typst-overlay-test--drawing-imports input) ,with))))
+  (typst-overlay-test--run-cases #'typst-overlay-test--setup-typst
+                                 typst-overlay-test--drawing-import-cases)
+  (typst-overlay-test--run-cases
+   #'typst-overlay-test--setup-org
+   '(("org" "#+begin_export typst\n#import \"@preview/fletcher:0.0.1\": diagram\n#+end_export\n\n#diagram($x$)"
+      ("$x$")))))
+
 ;;; Preludes
 
 (defconst typst-overlay-test--prelude-cases
@@ -484,6 +574,17 @@ Return its record.  EDIT is as in `typst-overlay-test--relocate-cases'."
           (should (equal (line (- (typst-overlay-job-lines-end second) 3)) "$]"))
           (should (equal (line (typst-overlay-job-lines-end second)) "]")))))))
 
+(ert-deftest typst-overlay-test-job-block-drawing ()
+  "Only drawings get Typst's default text edges, and room for their labels."
+  (pcase-dolist (`(,text ,drawing) '(("$x$" nil) ("#diagram($x$)" t)))
+    (let ((block (typst-overlay--job-block (typst-overlay-test--element 1 text)
+                                           "#let k = 1\n")))
+      (should (eq drawing (string-prefix-p "#[\n#set text(top-edge: \"cap-height\""
+                                           block)))
+      (should (eq drawing (and (string-search "#pad(" block) t)))
+      (should (eq (not drawing)
+                  (and (string-search "#typst-overlay-depth(" block) t))))))
+
 (ert-deftest typst-overlay-test-root-paths ()
   "Relative import paths are rewritten from the project root."
   (cl-flet ((rebase (prelude)
@@ -589,7 +690,7 @@ MESSAGE is the error it reports there."
 (defun typst-overlay-test--source-equations (source)
   "Return the equation texts in batch SOURCE, one per page, in order."
   (let ((start 0) equations)
-    (while (string-match "^#let typst-overlay-math = \\[\\(\\(?:.\\|\n\\)*?\\)]\n#typst-overlay-math$"
+    (while (string-match "^#let typst-overlay-math = \\[\\(\\(?:.\\|\n\\)*?\\)]\n#\\(?:pad(y: 4pt, typst-overlay-math)\\|typst-overlay-math\\)$"
                          source start)
       (push (match-string 1 source) equations)
       (setq start (match-end 0)))
@@ -877,8 +978,8 @@ refresh, so the equation is rendered once typst can start."
 ;; (the major mode is set again, then the mode turned on, as its
 ;; hook would), (clone-insert STRING) (STRING is typed at the start
 ;; of an indirect clone of the buffer, as `org-capture' makes,
-;; which is refreshed, compiled and killed) or (typst-version
-;; VERSION) (typst says it is VERSION from now on).  COMPILED is
+;; which is refreshed, compiled and killed) or (typst-version VERSION)
+;; (typst says it is VERSION from now on).  COMPILED is
 ;; the equations compiled during STEPS, in order.  SHOWN describes
 ;; each equation's overlay in buffer order: its text when it shows
 ;; its own image, "TEXT showing OTHER" for another equation's
@@ -1153,14 +1254,16 @@ See `typst-overlay-test--edit-cases'."
     ("raw text" "In $a$.\n\n@\n\nThen $b$, `raw` and $c$." "Some `code` here"))
   "Typing cases for Typst buffers: (NAME TEXT TYPED).")
 
-(defun typst-overlay-test--run-typing-cases (setup cases)
+(defun typst-overlay-test--run-typing-cases (setup cases &optional before-text)
   "Check every typing case in CASES, preparing each buffer with SETUP.
+BEFORE-TEXT, if non-nil, is inserted before each text.
 A failure shows what had been typed when other equations changed."
   (let ((typst-overlay-test--setup setup))
     (pcase-dolist (`(,name ,text ,typed) cases)
-      (typst-overlay-test--with-batches (string-replace "@" "" text) #'ignore
+      (typst-overlay-test--with-batches
+          (concat before-text (string-replace "@" "" text)) #'ignore
         (run-compiles)
-        (let ((beg (1+ (string-search "@" text)))
+        (let ((beg (+ 1 (length before-text) (string-search "@" text)))
               (before (typst-overlay-test--overlay-list 'typst-overlay))
               changed)
           (dotimes (i (length typed))
@@ -1224,6 +1327,60 @@ A failure shows what had been typed when other equations changed."
      "$a$ and $x or $b$ so $c$.\n\n#f(" ((replace "$x" "$x$"))
      ("$x$" "$b$" "$c$") ("$a$" "$x$" "$b$" "$c$")))
   "Edit cases with unfinished text, for Typst buffers.")
+
+(defconst typst-overlay-test--drawing-edit-cases
+  '(("nothing changed"
+     "$a$ and #diagram($x$)" () () ("$a$" "#diagram($x$)"))
+    ("math in it edited: only it is compiled, whole"
+     "$a$ and #diagram($x$)" ((replace "$x$" "$y$"))
+     ("#diagram($y$)") ("$a$" "#diagram($y$)"))
+    ("definition edited: only the drawing using it is compiled"
+     "#let k = 1\n\n$a$ and #diagram($k$)" ((replace "k = 1" "k = 2"))
+     ("#diagram($k$)") ("$a$" "#diagram($k$)"))
+    ("definition in its block edited: only it is compiled"
+     "$a$ #box[#let k = 1\n#diagram($k$)]" ((replace "k = 1" "k = 2"))
+     ("#diagram($k$)") ("$a$" "#diagram($k$)"))
+    ("broken equation in it: it fails as a whole"
+     "$a$ and #diagram($x$)" ((replace "$x$" "$BAD$"))
+     ("#diagram($BAD$)") ("$a$" "#diagram($BAD$) failed"))
+    ("call renamed: its math is drawn instead"
+     "$a$ and #diagram($x$)" ((replace "#diagram" "#table"))
+     ("$x$") ("$a$" "$x$"))
+    ("closing parenthesis deleted: only it is gone"
+     "$a$ and #diagram($x$)\n\n$b$" ((replace "$x$)" "$x$"))
+     () ("$a$" "$b$"))
+    ("text before it unfinished: kept"
+     "$a$ X\n\n#diagram($x$) and $b$" ((replace "X" "#f("))
+     () ("$a$" "#diagram($x$)" "$b$"))
+    ;; Imports are in every prelude, so all is compiled again.
+    ("import edited: its math is drawn instead"
+     "$a$ and #diagram($x$)" ((replace ": diagram" ": node"))
+     ("$a$" "$x$") ("$a$" "$x$"))
+    ("import added: drawn whole"
+     "$a$ and #canvas($x$)" ((replace "cetz:0.0.1\"" "cetz:0.0.1\": canvas"))
+     ("$a$" "#canvas($x$)") ("$a$" "#canvas($x$)")))
+  "Edit cases after `typst-overlay-test--drawing-imports'.")
+
+(defconst typst-overlay-test--drawing-typing-cases
+  '(("drawing" "= A\n\nIn $a$.\n\n@\n\nThen $b$ and #diagram($c$).\n\n= B\n\nLater $d$."
+     "#diagram($ A -> B $, edge(\"->\"))")
+    ("drawing over lines" "In $a$.\n\n@\n\nThen #diagram($b$) and $c$."
+     "#cetz.canvas({\n  content((0, 0), $x$)\n})")
+    ("equation beside a drawing" "In #diagram($a$) @ then #diagram($b$)."
+     "$norm(x)^2$"))
+  "Typing cases after `typst-overlay-test--drawing-imports'.")
+
+(ert-deftest typst-overlay-test-drawing-edits ()
+  "Drawings are kept and compiled again as equations are."
+  (skip-unless (treesit-language-available-p 'typst))
+  (let ((typst-overlay-test--setup #'typst-overlay-test--setup-typst))
+    (typst-overlay-test--run-edit-cases
+     (mapcar (pcase-lambda (`(,name ,text . ,rest))
+               `(,name ,(concat typst-overlay-test--drawing-imports text) ,@rest))
+             typst-overlay-test--drawing-edit-cases)))
+  (typst-overlay-test--run-typing-cases #'typst-overlay-test--setup-typst
+                                        typst-overlay-test--drawing-typing-cases
+                                        typst-overlay-test--drawing-imports))
 
 (ert-deftest typst-overlay-test-unfinished ()
   "Equations keep what they show while text before them is unfinished."
@@ -2076,6 +2233,21 @@ equation is then compiled on its own, with the same result.
 SHOWN pairs each equation with what `typst-overlay-test--rendered'
 returns for it.")
 
+;; With a stand-in for Fletcher, so no package is downloaded.
+(defconst typst-overlay-test--typst-end-to-end-cases
+  '(("drawing: centered, with the math in it"
+     "#import \"@preview/fletcher:0.0.1\": diagram\n
+Text $x$ and #diagram($ A -> B $)."
+     (2)
+     (("$x$" . inline) ("#diagram($ A -> B $)" . display)))
+    ("broken equation in a drawing: it fails alone"
+     "#import \"@preview/fletcher:0.0.1\": diagram\n
+Text $x$ and #diagram($nope$)."
+     (2 1)
+     (("$x$" . inline) ("#diagram($nope$)" . "unknown variable: nope"))))
+  "End-to-end cases for Typst buffers.
+As in `typst-overlay-test--end-to-end-cases'.")
+
 (defun typst-overlay-test--rendered (overlay)
   "Describe what the equation OVERLAY shows.
 That is its error message, or `inline' or `display' for an image with
@@ -2102,11 +2274,9 @@ in points and, if inline, a depth.  Otherwise it is the image."
         (ert-fail "Timed out waiting for typst"))
       (accept-process-output nil 0.05))))
 
-(ert-deftest typst-overlay-test-end-to-end ()
-  "The real typst's images and errors are understood."
-  (skip-unless (treesit-language-available-p 'typst))
-  (skip-unless (executable-find "typst"))
-  (dolist (case typst-overlay-test--end-to-end-cases)
+(defun typst-overlay-test--run-end-to-end-cases (setup cases)
+  "Check every end-to-end case in CASES, preparing each buffer with SETUP."
+  (dolist (case cases)
     (pcase-let* ((`(,name ,text ,expected-batches ,expected-shown) case)
                  (dir (make-temp-file "typst-overlay-test-" t))
                  (typst-overlay-cache-directory (expand-file-name "cache/" dir))
@@ -2128,7 +2298,7 @@ in points and, if inline, a depth.  Otherwise it is the image."
             (with-temp-buffer
               (setq buffer-file-name (expand-file-name "test.org" dir))
               (insert text)
-              (org-mode)
+              (funcall setup)
               (typst-overlay-mode 1)
               (typst-overlay-test--wait-for-compiles)
               (should (equal
@@ -2146,6 +2316,28 @@ in points and, if inline, a depth.  Otherwise it is the image."
                                       (< (overlay-start a) (overlay-start b))))))))
               (set-buffer-modified-p nil)))
         (delete-directory dir t)))))
+
+(ert-deftest typst-overlay-test-end-to-end ()
+  "The real typst's images and errors are understood."
+  (skip-unless (treesit-language-available-p 'typst))
+  (skip-unless (executable-find "typst"))
+  (typst-overlay-test--run-end-to-end-cases #'typst-overlay-test--setup-org
+                                            typst-overlay-test--end-to-end-cases)
+  (let* ((packages (make-temp-file "typst-overlay-test-" t))
+         (package (expand-file-name "preview/fletcher/0.0.1/" packages))
+         (process-environment (cons (concat "TYPST_PACKAGE_PATH=" packages)
+                                    process-environment)))
+    (unwind-protect
+        (progn
+          (make-directory package t)
+          (write-region "[package]\nname = \"fletcher\"\nversion = \"0.0.1\"\nentrypoint = \"lib.typ\"\n"
+                        nil (expand-file-name "typst.toml" package))
+          (write-region "#let diagram(body) = box(stroke: 1pt, inset: 4pt, body)\n"
+                        nil (expand-file-name "lib.typ" package))
+          (typst-overlay-test--run-end-to-end-cases
+           #'typst-overlay-test--setup-typst
+           typst-overlay-test--typst-end-to-end-cases))
+      (delete-directory packages t))))
 
 (provide 'typst-overlay-test)
 
