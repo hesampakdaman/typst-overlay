@@ -68,7 +68,7 @@ The =#set= rules for math functions written there, such as =#set math.mat(delim:
 
 Other blocks, such as =#+begin_src typst=, are left out, and so is other code in the export blocks, such as other =#set= rules and =#show= rules, which would change how every equation is drawn, and =#include=, which would draw the whole file into it. Org passes an export block through only to the exporter it names, so an exporter to Typst puts these definitions in the document, and other exporters leave them out.
 
-=C-c '= opens a block in =typst-mode=, the mode org expects for Typst. This opens it in =typst-ts-mode= instead, with its equations rendered by the hook above, and highlights Typst src blocks with that mode.
+=C-c '= opens a block in =typst-mode=, the mode org expects for Typst. The code below opens it in =typst-ts-mode= instead, with its equations rendered by the hook above, and highlights Typst src blocks with that mode.
 #+begin_src emacs-lisp
   (with-eval-after-load 'org-src
     (add-to-list 'org-src-lang-modes '("typst" . typst-ts)))
