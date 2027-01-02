@@ -230,6 +230,8 @@ The case name is part of the compared value so failures show it."
     ("as an argument in a function" "#f(x => box(diagram($x$)))" () ())
     ("as an argument in #let" "#let d = box(diagram($x$))" () ())
     ("as an argument in #set" "#set page(header: diagram($x$))" () ())
+    ("as an argument in #set: its content is" "#set page(header: diagram([$x$]))" ("$x$") ("$x$"))
+    ("as an argument in code: its content is" "#{ box(diagram([$x$])) }" ("$x$") ("$x$"))
     ("bound by #let" "#let d = diagram($x$)" () ())
     ("in a function" "#let f(x) = [#diagram($x$)]" () ())
     ("in a show rule's function" "#show heading: it => [#diagram($x$)]" () ())

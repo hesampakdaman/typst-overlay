@@ -502,7 +502,9 @@ outermost one."
              (include nil)
              (done nil))
         (when (and (>= node-beg outer-end)
-                   (setq outer-end (treesit-node-end node))
+                   ;; Math in an argument that is left out may be drawn.
+                   (or (eq (car cap) 'argument)
+                       (setq outer-end (treesit-node-end node)))
                    (or (null first-error) (< node-beg first-error)))
           ;; Walk up to decide whether this node lives in `content`
           ;; or is an argument (include), or is in other `code` (exclude).
@@ -524,6 +526,7 @@ outermost one."
                                       (and (< (car binder) node-beg)
                                            (<= (treesit-node-end node) (cdr binder))))
                                     binders)))
+            (setq outer-end (treesit-node-end node))
             (push (typst-overlay--make-render-node node) result)))))
     (nreverse result)))
 
