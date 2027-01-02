@@ -84,6 +84,8 @@ Code for every buffer, such as =#set= and =#show= rules, goes in =typst-overlay-
 :END:
 Drawings made with [[https://typst.app/universe/package/cetz][CeTZ]] (=canvas=) and [[https://typst.app/universe/package/fletcher][Fletcher]] (=diagram=) are rendered like equations in Typst buffers. There is nothing to set up: they are recognized by the document's imports, such as =#import "@preview/cetz:0.4.2": canvas= or =#import "@preview/fletcher:0.5.8" as fletcher=.
 
+[[file:images/drawings.gif]]
+
 A drawing is one image, so the equations in it get none of their own, and point anywhere inside it shows its source. One passed to a function, as in =#figure(diagram(...), caption: [...])=, is drawn in place, with the code around it left as source.
 
 Your own names work too, if the =#let= is directly a drawing: after =#let fig(x) = canvas(...)=, =#let d = diagram(...)= or =#let dia = diagram.with(...)=, the calls =#fig(1)= and =#dia(...)= and the name =#d= are drawn.
@@ -105,6 +107,8 @@ Typst downloads packages when they are first used; if that failed, =C-u M-x typs
 :CUSTOM_ID: tables
 :END:
 =#table(...)= is rendered as one image in Typst buffers, by the same rules as [[#drawings][drawings]]: also in =#figure(table(...), caption: [...])=, and by your own names, as after =#let t = table(...)= or =#let three = table.with(columns: 3)=. Tables in functions and loops are left as source.
+
+[[file:images/tables.png]]
 
 - A table that cannot be drawn on its own is left as source, with the equations in it rendered. That is one with a mistake in it, one that needs the rest of the document, as with acronyms defined before it, or one too long for Emacs to draw as an image, which happens at a few hundred rows. =C-u M-x typst-overlay-refresh= tries again.
 - Columns are as wide as their content, also those set to a part of the page's width, as with =1fr= or =50%=. A table wider than 16 cm, about the text width of an A4 page, is wrapped to that.
@@ -159,3 +163,5 @@ Bug reports and patches are welcome.
 
 ** License
 GPL-3.0
+
+Example texts in the images are from the Wikipedia articles [[https://en.wikipedia.org/wiki/Cauchy_sequence][Cauchy sequence]] (slightly changed), [[https://en.wikipedia.org/wiki/Euler%27s_formula][Euler's formula]] and [[https://en.wikipedia.org/wiki/Dihedral_group][Dihedral group]] (slightly changed), under [[https://creativecommons.org/licenses/by-sa/4.0/][CC BY-SA 4.0]].
