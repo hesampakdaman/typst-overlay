@@ -26,15 +26,10 @@ typst-overlay is on [[https://melpa.org/#/typst-overlay][MELPA]]. With MELPA in 
     :hook ((typst-ts-mode . typst-overlay-mode)
            (typst-ts-mode . flymake-mode))
     :custom
-    ;; Report equations that fail to compile to Flymake in Typst
-    ;; buffers too, not only in org buffers (see below)
-    (typst-overlay-use-flymake t)
-    ;; Optional: these three are set to their defaults
-    (typst-overlay-scale 1.0)
-    (typst-overlay-max-active-compiles 8)
-    (typst-overlay-idle-refresh-delay 0.25))
+    ;; Report errors in Typst buffers too, not only in org buffers
+    (typst-overlay-use-flymake t))
 #+end_src
-To render math in org buffers too, add =(org-mode . typst-overlay-mode)= and =(org-mode . flymake-mode)= to =:hook=.
+To render math in org buffers too, add =(org-mode . typst-overlay-mode)= and =(org-mode . flymake-mode)= to =:hook=. The other options are listed under [[#configuration][Configuration]].
 
 ** Usage
 Enable the minor mode with =M-x typst-overlay-mode=, or with a hook as above, and the buffer's equations are rendered. An equation you edit is rendered again once you stop typing for =typst-overlay-idle-refresh-delay= seconds. To refresh only when you ask, set that option to =nil= and run =M-x typst-overlay-refresh=, or add =typst-overlay-save-refresh= to =after-save-hook= to refresh on save. With a prefix argument, =C-u M-x typst-overlay-refresh= compiles every equation in the buffer again, without the cached images: this retries equations that failed for a reason outside the buffer, such as a package that could not be downloaded while offline, and redraws them after installing a font or upgrading typst.
@@ -131,6 +126,9 @@ In buffers managed by Eglot, for example with =tinymist=, typst-overlay reports 
 Errors are those of the last refresh, so they update when overlays are refreshed, shortly after you stop typing.
 
 ** Configuration
+:PROPERTIES:
+:CUSTOM_ID: configuration
+:END:
 All options are available via =M-x customize-group RET typst-overlay=.
 |-------------------------------------+---------------------------------------+-------------------------------------------------------------------+---------------------------|
 | Variable                            | Description                           | Values                                                            | Default                   |
@@ -146,6 +144,17 @@ All options are available via =M-x customize-group RET typst-overlay=.
 | =typst-overlay-font-paths=          | Extra folders to search for fonts     | List of folders                                                   | =nil=                     |
 | =typst-overlay-use-flymake=         | Where to report errors to Flymake     | ='org= (org buffers), =t= (also Typst buffers) or =nil= (nowhere) | ='org=                    |
 |-------------------------------------+---------------------------------------+-------------------------------------------------------------------+---------------------------|
+
+For example, with =use-package=:
+#+begin_src emacs-lisp
+  (use-package typst-overlay
+    :custom
+    (typst-overlay-scale 1.2)
+    ;; Render edits only on M-x typst-overlay-refresh
+    (typst-overlay-idle-refresh-delay nil)
+    (typst-overlay-font-paths '("~/fonts/fira-math/"))
+    (typst-overlay-extra-prelude "#show math.equation: set text(font: \"Fira Math\")"))
+#+end_src
 
 ** Fonts
 Typst draws math in the fonts it comes with, and by default it does not look for the fonts installed on the system. Looking through them can take most of a second every time typst starts, which is far longer than compiling the equations. If a prelude sets a font of your own, such as =#show math.equation: set text(font: "Fira Math")=, add the folder that holds it to =typst-overlay-font-paths=, or set =typst-overlay-system-fonts= to =t=. A font typst cannot find is reported in the =*Warnings*= buffer.
