@@ -9,7 +9,7 @@ Render Typst math equations as inline overlays in Emacs. Equations are asynchron
 
 ** Supported modes
 - =org-mode= — renders =$...$= as Typst math, following Typst's rules: =$x$= is inline and =$ x $= is display. Math may nest, as in =$#table($x$)$=. Write =\$= for a literal dollar sign. Math may span lines within a paragraph, and is ignored in code, verbatim and src blocks. Definitions go in Typst export blocks, see below.
-- =typst-ts-mode= — renders the math equations in Typst documents, also those passed to a function, as in =#table($x$, [$y$])=. Math elsewhere in code, as in =#let f = $a$=, and in the body of a function or loop is left as source, since its variables may have no value until the code runs. CeTZ and Fletcher drawings are rendered too, see [[#drawings][Drawings]].
+- =typst-ts-mode= — renders the math equations in Typst documents, also those passed to a function, as in =#figure($ x $, caption: [$y$])=. Math elsewhere in code, as in =#let f = $a$=, and in the body of a function or loop is left as source, since its variables may have no value until the code runs. Tables and CeTZ and Fletcher drawings are rendered too, see [[#tables][Tables]] and [[#drawings][Drawings]].
 
 ** Requirements
 - Emacs 29.1 or later, built with SVG support (most builds are)
@@ -98,9 +98,23 @@ Some drawings are not drawn:
 What to know about how they look:
 - Only the =#set= rules for math are applied, as for equations. Other rules, such as =#set text(...)=, go in =typst-overlay-extra-prelude=.
 - Black is drawn in the color of your text, and other colors are kept. So in a dark theme, a label on a white or light fill is hard to read.
-- Files a drawing reads itself, as with =read("data.csv")=, are not watched, and are looked up from the root of the project. =C-u M-x typst-overlay-refresh= draws it again after they change. Files imported with =#import= before the drawing have neither problem.
+- Files a drawing reads are looked up from the folder of the document, and it is drawn again at the next refresh after they change, if their path is written in the call, as in =read("data.csv")= or =image("a.png")=. Otherwise, as in =read(name)=, they are looked up from the root of the project, and =C-u M-x typst-overlay-refresh= draws it again after they change.
 
 Typst downloads packages when they are first used; if that failed, =C-u M-x typst-overlay-refresh= tries again.
+
+** Tables
+:PROPERTIES:
+:CUSTOM_ID: tables
+:END:
+=#table(...)= is rendered as one image in Typst buffers, by the same rules as [[#drawings][drawings]]: also in =#figure(table(...), caption: [...])=, and by your own names, as after =#let t = table(...)= or =#let three = table.with(columns: 3)=. Tables in functions and loops are left as source.
+
+[[file:images/tables.png]]
+
+- A table that cannot be drawn on its own is left as source, with the equations in it rendered. That is one with a mistake in it, one that needs the rest of the document, as with acronyms defined before it, or one too long for Emacs to draw as an image, which happens at a few hundred rows. =C-u M-x typst-overlay-refresh= tries again.
+- Columns are as wide as their content, also those set to a part of the page's width, as with =1fr= or =50%=. A table wider than 16 cm, about the text width of an A4 page, is wrapped to that.
+- =#set table(...)= rules before the table are applied. =#show= rules are not, unless they are in =typst-overlay-extra-prelude=.
+- References and citations are shown as written, as in =@fig=.
+- As in drawings, black is drawn in the color of your text and other colors are kept. Text in cells with a light fill is always dark, so it can be read in dark themes too.
 
 ** Cache
 Rendered equations are saved as SVG files in =typst-overlay-cache-directory=, by default =~/.cache/typst-overlay/= (=~/Library/Caches/typst-overlay/= on macOS, =%LOCALAPPDATA%\typst-overlay\= on Windows), so reopening a file shows them without compiling again. Nothing is written next to your files. Each folder of files gets its own folder there, named after its path as for backup files: =/home/me/notes/= becomes =!home!me!notes!=. Buffers without a file, such as those of =org-capture=, use their own folder's. After typst is upgraded, equations are compiled again as they are shown, as the new version may draw them differently; an upgrade made while Emacs runs is noticed once it is restarted, or by =C-u M-x typst-overlay-refresh=. Images not shown for =typst-overlay-cache-max-age= days, 30 by default, are deleted, checked at most once a day while Emacs is idle; set it to =nil= to keep them.
@@ -150,4 +164,4 @@ Bug reports and patches are welcome.
 ** License
 GPL-3.0
 
-Example texts in the images are from the Wikipedia articles [[https://en.wikipedia.org/wiki/Cauchy_sequence][Cauchy sequence]] (slightly changed) and [[https://en.wikipedia.org/wiki/Euler%27s_formula][Euler's formula]], under [[https://creativecommons.org/licenses/by-sa/4.0/][CC BY-SA 4.0]].
+Example texts in the images are from the Wikipedia articles [[https://en.wikipedia.org/wiki/Cauchy_sequence][Cauchy sequence]] (slightly changed), [[https://en.wikipedia.org/wiki/Euler%27s_formula][Euler's formula]] and [[https://en.wikipedia.org/wiki/Dihedral_group][Dihedral group]] (slightly changed), under [[https://creativecommons.org/licenses/by-sa/4.0/][CC BY-SA 4.0]].
