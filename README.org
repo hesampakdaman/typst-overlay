@@ -130,20 +130,20 @@ Errors are those of the last refresh, so they update when overlays are refreshed
 
 ** Configuration
 All options are available via =M-x customize-group RET typst-overlay=.
-|-------------------------------------+---------------------------+-------------------------------------------------------------------+---------------------------------------|
-| Variable                            | Default                   | Values                                                            | Description                           |
-|-------------------------------------+---------------------------+-------------------------------------------------------------------+---------------------------------------|
-| =typst-overlay-scale=               | =1.0=                     | Number                                                            | Equation size relative to the text    |
-| =typst-overlay-cache-directory=     | =~/.cache/typst-overlay/= | Folder                                                            | Directory for cached SVG files        |
-| =typst-overlay-cache-max-age=       | =30=                      | Number, or =nil= (never)                                          | Days before unused images are deleted |
-| =typst-overlay-max-active-compiles= | =8=                       | Number, at least 1                                                | Max concurrent compilation processes  |
-| =typst-overlay-extra-prelude=       | =""=                      | String                                                            | Extra typst prelude code              |
-| =typst-overlay-idle-refresh-delay=  | =0.25=                    | Number, or =nil= (only when you refresh)                          | Idle seconds before re-rendering      |
-| =typst-overlay-preview=             | =t=                       | =t= or =nil=                                                      | Show the edited equation beside it    |
-| =typst-overlay-system-fonts=        | =nil=                     | =t= or =nil=                                                      | Let typst use the system's fonts      |
-| =typst-overlay-font-paths=          | =nil=                     | List of folders                                                   | Extra folders to search for fonts     |
-| =typst-overlay-use-flymake=         | ='org=                    | ='org= (org buffers), =t= (also Typst buffers) or =nil= (nowhere) | Where to report errors to Flymake     |
-|-------------------------------------+---------------------------+-------------------------------------------------------------------+---------------------------------------|
+|-------------------------------------+---------------------------------------+-------------------------------------------------------------------+---------------------------|
+| Variable                            | Description                           | Values                                                            | Default                   |
+|-------------------------------------+---------------------------------------+-------------------------------------------------------------------+---------------------------|
+| =typst-overlay-scale=               | Equation size relative to the text    | Number                                                            | =1.0=                     |
+| =typst-overlay-cache-directory=     | Directory for cached SVG files        | Folder                                                            | =~/.cache/typst-overlay/= |
+| =typst-overlay-cache-max-age=       | Days before unused images are deleted | Number, or =nil= (never)                                          | =30=                      |
+| =typst-overlay-max-active-compiles= | Max concurrent compilation processes  | Number, at least 1                                                | =8=                       |
+| =typst-overlay-extra-prelude=       | Extra typst prelude code              | String                                                            | =""=                      |
+| =typst-overlay-idle-refresh-delay=  | Idle seconds before re-rendering      | Number, or =nil= (only when you refresh)                          | =0.25=                    |
+| =typst-overlay-preview=             | Show the edited equation beside it    | =t= or =nil=                                                      | =t=                       |
+| =typst-overlay-system-fonts=        | Let typst use the system's fonts      | =t= or =nil=                                                      | =nil=                     |
+| =typst-overlay-font-paths=          | Extra folders to search for fonts     | List of folders                                                   | =nil=                     |
+| =typst-overlay-use-flymake=         | Where to report errors to Flymake     | ='org= (org buffers), =t= (also Typst buffers) or =nil= (nowhere) | ='org=                    |
+|-------------------------------------+---------------------------------------+-------------------------------------------------------------------+---------------------------|
 
 ** Fonts
 Typst draws math in the fonts it comes with, and by default it does not look for the fonts installed on the system. Looking through them can take most of a second every time typst starts, which is far longer than compiling the equations. If a prelude sets a font of your own, such as =#show math.equation: set text(font: "Fira Math")=, add the folder that holds it to =typst-overlay-font-paths=, or set =typst-overlay-system-fonts= to =t=. A font typst cannot find is reported in the =*Warnings*= buffer.
