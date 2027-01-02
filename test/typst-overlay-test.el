@@ -109,9 +109,9 @@ The case name is part of the compared value so failures show it."
     ("nested in content in math" "$ x #[where $y$] $ and $z$" ("$ x #[where $y$] $" "$z$"))
     ("content passed to a function" "#enum(enum.item[$x$])" ("$x$"))
     ("content bound by #let" "#let c = [$c$]" ("$c$"))
-    ("arguments of a call" "#table(columns: 2, $x$, $y$)" ("$x$" "$y$"))
+    ("arguments of a call" "#stack(spacing: 2pt, $x$, $y$)" ("$x$" "$y$"))
     ("arguments of a nested call"
-     "#table(columns: 2, table.header($a$, [$b$]), $x$)" ("$a$" "$b$" "$x$"))
+     "#stack(spacing: 2pt, box($a$, [$b$]), $x$)" ("$a$" "$b$" "$x$"))
     ("display math as an argument" "#align(center, $ x $)" ("$ x $"))
     ("argument beside a caption" "#figure($ x $, caption: [A $y$])" ("$ x $" "$y$"))
     ("argument beside a call" "#grid(columns: 2, $x$, box($y$))" ("$x$" "$y$"))
@@ -145,7 +145,7 @@ The case name is part of the compared value so failures show it."
      "= A\n\n// see $ \"x $ here\n\nBroken $frac(1, 2$.\n\nAfter $b$.\n"
      ("$frac(1, 2$" "$b$"))
     ("broken equation as an argument"
-     "#table($a$, $frac(1, 2$)\n\nText $b$ and $c$.\n"
+     "#stack($a$, $frac(1, 2$)\n\nText $b$ and $c$.\n"
      ("$a$" "$frac(1, 2$" "$b$" "$c$"))
     ;; The grammar takes the closing $ as the operand of a trailing
     ;; operator, and the math goes on to the next $.
@@ -304,6 +304,37 @@ The last two are what is found without and with
   "Cases of names defined with #let: (NAME INPUT EXPECTED).
 `typst-overlay-test--drawing-imports' comes before INPUT.")
 
+(defconst typst-overlay-test--table-cases
+  '(("with math in it" "#table(columns: 2, $x$, [$y$]) and $z$"
+     ("#table(columns: 2, $x$, [$y$])" "$z$"))
+    ("without math" "#table[a][b]" ("#table[a][b]"))
+    ("in a figure" "#figure(table($x$), caption: [$c$])" ("table($x$)" "$c$"))
+    ("with a function in it" "#table(..range(3).map(n => $#n$))"
+     ("#table(..range(3).map(n => $#n$))"))
+    ("in another table" "#table(table($x$), $y$)" ("#table(table($x$), $y$)"))
+    ("broken equation in it" "#table($a$, $frac(1, 2$) and $b$"
+     ("#table($a$, $frac(1, 2$)" "$b$"))
+    ("by another name" "#let t = table($x$)\n#let three = table.with(columns: 3)\n#t #three($y$)"
+     ("#t" "#three($y$)"))
+    ;; Not drawn
+    ("in math, which is drawn" "$ #table($x$) $" ("$ #table($x$) $"))
+    ("a part of one" "#table.cell($x$)" ("$x$"))
+    ("in a function" "#let f(x) = [#table($x$)]" ())
+    ("in a for loop" "#for i in range(3) [#table($i$)]" ())
+    ("in a #set rule" "#set table(stroke: none)" ())
+    ("in a #show rule" "#show table: set text(red)" ())
+    ("the name taken" "#let table(x) = [#x]\n#table($x$)" ("$x$"))
+    ("unfinished" "$a$ and #table($x$, $y$\n\nText $b$" ("$a$")))
+  "Table cases: (NAME INPUT EXPECTED).")
+
+(ert-deftest typst-overlay-test-table-detection ()
+  "Tables are drawn whole, by the same rules as drawings."
+  (skip-unless (treesit-language-available-p 'typst))
+  (typst-overlay-test--run-cases #'typst-overlay-test--setup-typst
+                                 typst-overlay-test--table-cases)
+  (typst-overlay-test--run-cases #'typst-overlay-test--setup-org
+                                 '(("org" "#table($x$)" ("$x$")))))
+
 (ert-deftest typst-overlay-test-drawing-detection ()
   "Calls of functions from packages that draw are drawn, in Typst buffers only."
   (skip-unless (treesit-language-available-p 'typst))
@@ -366,6 +397,13 @@ The last two are what is found without and with
     ("#set rules for math, in order, with what they name"
      "#let d = \"[\"\n#set math.mat(delim: d)\n#let k = 1\n#set math.vec(\n  delim: \"[\",\n)\n$k$"
      (("$k$" "#let d = \"[\"\n\n#set math.mat(delim: d)\n\n#let k = 1\n\n#set math.vec(\n  delim: \"[\",\n)")))
+    ("#set rules for tables, for all but equations"
+     "#set table(stroke: none)\n#set table.cell(inset: 1pt)\n#set tables(1)\n$x$ #table($y$)"
+     (("$x$" "")
+      ("#table($y$)" "#set table(stroke: none)\n\n#set table.cell(inset: 1pt)")))
+    ("#set rule after the table got its name"
+     "#let t = table($x$)\n#let s = none\n#set table(stroke: s)\n#t"
+     (("#t" "#let t = table($x$)\n\n#let s = none\n\n#set table(stroke: s)")))
     ("#set does not leave its content block"
      "#box[#set math.mat(delim: \"[\")\n$x$]\n$x$"
      (("$x$" "#set math.mat(delim: \"[\")") ("$x$" "")))
@@ -634,6 +672,7 @@ Return its record.  EDIT is as in `typst-overlay-test--relocate-cases'."
       (should (eq drawing (string-prefix-p "#[\n#set text(top-edge: \"cap-height\""
                                            block)))
       (should (eq drawing (and (string-search "#pad(" block) t)))
+      (should (eq drawing (and (string-search "#show table: " block) t)))
       (should (eq (not drawing)
                   (and (string-search "#typst-overlay-depth(" block) t))))))
 
@@ -644,9 +683,13 @@ Return its record.  EDIT is as in `typst-overlay-test--relocate-cases'."
     (should (equal (rebase "#import \"defs.typ\": f") "#import \"/sub/defs.typ\": f"))
     (should (equal (rebase "#import \"../common.typ\"") "#import \"/common.typ\""))
     (should (equal (rebase "#include \"part.typ\"") "#include \"/sub/part.typ\""))
+    (should (equal (rebase "#table(image(\"a.png\"), image(\n  \"../b.png\", width: 1cm))")
+                   "#table(image(\"/sub/a.png\"), image(\n  \"/b.png\", width: 1cm))"))
     ;; Packages, absolute paths and paths outside the root are kept.
     (dolist (prelude '("#import \"@preview/physica:0.9.5\": *"
                        "#import \"/common.typ\""
+                       "#image(\"/a.png\")"
+                       "#my-image(\"a.png\")"
                        "#import \"../../outside.typ\""
                        "#let path = \"defs.typ\""))
       (should (equal (rebase prelude) prelude)))
@@ -1403,7 +1446,7 @@ A failure shows what had been typed when other equations changed."
      "$a$ and #diagram($x$)" ((replace "$x$" "$BAD$"))
      ("#diagram($BAD$)") ("$a$" "#diagram($BAD$) failed"))
     ("call renamed: its math is drawn instead"
-     "$a$ and #diagram($x$)" ((replace "#diagram" "#table"))
+     "$a$ and #diagram($x$)" ((replace "#diagram" "#box"))
      ("$x$") ("$a$" "$x$"))
     ("closing parenthesis deleted: only it is gone"
      "$a$ and #diagram($x$)\n\n$b$" ((replace "$x$)" "$x$"))
@@ -2422,6 +2465,44 @@ in points and, if inline, a depth.  Otherwise it is the image."
            #'typst-overlay-test--setup-typst
            typst-overlay-test--typst-end-to-end-cases))
       (delete-directory packages t))))
+
+;; Each pair is drawn the same.  Compared with each other, as images
+;; differ between versions of typst.
+
+(defconst typst-overlay-test--table-image-cases
+  '(("shares of the page's width fit the content"
+     "#table(columns: (1fr, 2fr), rows: 1fr, gutter: 1fr, [a], [bc])"
+     "#table(columns: (auto, auto), rows: (auto,), gutter: auto, [a], [bc])")
+    ("a wide table is wrapped"
+     "#table(columns: 2, [a], lorem(60))"
+     "#block(width: 16cm, table(columns: 2, [a], lorem(60)))")
+    ("references are drawn as written"
+     "#table([@a @b[p. 1]], cite(<c>), link(<d>)[e])"
+     "#table([\\@#str(\"a\") \\@#str(\"b\")], [\\@#str(\"c\")], [e])")
+    ("text on a light fill is dark"
+     "#table(columns: 3, table.cell(fill: yellow)[a], table.cell(fill: blue)[b], [c])"
+     "#table(columns: 3, table.cell(fill: yellow, text(luma(1))[a]), table.cell(fill: blue)[b], [c])"))
+  "Cases of how tables are drawn: (NAME TABLE SAME-AS).")
+
+(ert-deftest typst-overlay-test-table-images ()
+  "The real typst draws tables without a page or the rest of the document."
+  (skip-unless (executable-find "typst"))
+  (pcase-dolist (`(,name ,table ,same) typst-overlay-test--table-image-cases)
+    (cl-flet ((draw (text)
+                (with-temp-buffer
+                  (insert typst-overlay--source-header
+                          (typst-overlay--job-block
+                           (typst-overlay-test--element 1 text)
+                           ;; As in a dark theme.
+                           "#set text(fill: white)\n"))
+                  (let* ((coding-system-for-read 'binary)
+                         (status (call-process-region
+                                 nil nil "typst" t t nil
+                                 "compile" "--format" "png" "-" "-")))
+                    (list status (buffer-string))))))
+      (let ((image (draw table)))
+        (should (equal (list name 0) (list name (car image))))
+        (should (equal (list name t) (list name (equal image (draw same)))))))))
 
 (provide 'typst-overlay-test)
 

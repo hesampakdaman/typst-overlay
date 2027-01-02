@@ -23,7 +23,8 @@
 ;; blocks before it).  Both use the Typst tree-sitter grammar to find
 ;; equations.
 ;;
-;; In Typst buffers, CeTZ and Fletcher drawings are rendered too.
+;; In Typst buffers, tables and CeTZ and Fletcher drawings are rendered
+;; too.
 ;;
 ;; Usage:
 ;;
@@ -403,14 +404,17 @@ defined before it."
 Each is (NAME KIND BEG END), the last defined first: between BEG and
 END, NAME stands for KIND, see `typst-overlay--drawing-name-kind'.
 
-They start with the imports of `typst-overlay--drawing-packages', whose
-functions are named as they are called after them: \"cetz.canvas\" after
+They start with Typst's own `table': a table is drawn in the same way,
+so here it counts as a drawing.  Then come the imports of
+`typst-overlay--drawing-packages', whose functions are named as they
+are called after them: \"cetz.canvas\" after
 #import \"@preview/cetz:0.4.2\", and \"canvas\" after
-#import \"@preview/cetz:0.4.2\": canvas.  Each #let that is directly
-a drawing, or a function of one, adds its name, as in
+#import \"@preview/cetz:0.4.2\": canvas.  Each #let that is directly a
+drawing, or a function of one, adds its name, as in
 #let fig(x) = canvas(...).  CAPTURES are those of
 `typst-overlay--query-nodes'."
-  (let (modules names)
+  (let ((names (list (list "table" 'function 0 (1+ (point-max)))))
+        modules)
     (pcase-dolist (`(,type . ,node) captures)
       (pcase type
         ('import
@@ -450,8 +454,7 @@ a drawing, or a function of one, adds its name, as in
                (when module
                  (push (cons module function) modules)
                  (add (concat module "." function)))))))
-        ;; Without an import that draws, no #let can.
-        ((and 'code (guard names))
+        ('code
          (when-let* ((let (treesit-node-child node 0 t))
                      ((equal (treesit-node-type let) "let"))
                      (drawing (typst-overlay--let-drawing let names))
@@ -485,7 +488,7 @@ For each node, we walk up its parent chain:
 
 - If we encounter a `content` node first, we include it.
 - If we encounter a `code` node first, we exclude it, unless it is an
-  argument of a call written in markup, as in `#table($x$)' and
+  argument of a call written in markup, as in `#box($x$)' and
   `#figure(diagram($x$))': then there are only `call`, `group` and
   `tagged` nodes in between.
 - If neither is found (unexpected/edge case), we include it by default.
@@ -513,8 +516,7 @@ outermost one."
         result)
     (dolist (cap (seq-filter (lambda (cap)
                                (or (eq (car cap) 'math)
-                                   (and names
-                                        (memq (car cap) '(code argument))
+                                   (and (memq (car cap) '(code argument))
                                         (typst-overlay--drawing-p (cdr cap) names))))
                              captures))
       (let* ((node (cdr cap))
@@ -1058,6 +1060,10 @@ Relative #import paths are from there."
   "Return the full prelude source for CODE-NODES."
   (mapconcat #'typst-overlay-code-node-text code-nodes "\n\n"))
 
+(defconst typst-overlay--set-table-regexp
+  "\\`[ \t\n]*#set[ \t\n]+table[.(]"
+  "Regexp matching a #set rule for tables or their parts.")
+
 (defun typst-overlay--collect-prelude-code-nodes (render-node code-nodes)
   "Return the CODE-NODES that are in RENDER-NODE's prelude.
 CODE-NODES are those that satisfy `typst-overlay--prelude-code-node-p'.
@@ -1066,7 +1072,8 @@ One contributes to the prelude if:
 - the render node is within its scope, if it has one, and
 - the render node uses the name it defines, directly or through other
   code in the prelude, or it is not known to define a name, as
-  #import and #set.
+  #import and #set, and
+- it is not a #set table rule, or the render node is no equation.
 
 So editing a definition compiles only the equations using it.  A name
 counts as used wherever its text occurs, even in a longer name: in
@@ -1076,6 +1083,7 @@ is not needed, but never leaves out code that is.
 The result is returned in document order."
   (let* ((render-beg (typst-overlay-render-node-beg render-node))
          (texts (list (typst-overlay-render-node-text render-node)))
+         (equation (string-prefix-p "$" (car texts)))
          result)
     ;; From last to first, as code only sees the definitions before it.
     (dolist (code-node (reverse code-nodes))
@@ -1086,23 +1094,28 @@ The result is returned in document order."
                    (or (null name)
                        ;; Not `seq-some', which is slow to call this often.
                        (cl-loop for text in texts
-                                thereis (string-search name text)))))
+                                thereis (string-search name text))))
+                 (not (and equation
+                           (string-match-p
+                            typst-overlay--set-table-regexp
+                            (typst-overlay-code-node-text code-node)))))
         (push (typst-overlay-code-node-text code-node) texts)
         (push code-node result)))
     result))
 
 (defun typst-overlay--prelude-code-node-p (code-node)
-  "Return non-nil if CODE-NODE is a #let, #import or #set math rule.
+  "Return non-nil if CODE-NODE is a #let, #import, #set math or table rule.
 Not an #include, which defines no names but would draw its file into
 every equation, nor a call of a function whose name starts with one,
 such as #lettuce, which would draw its content.
 
 The #set rules are those for functions in `math', such as
 #set math.mat(delim: \"[\"), except math.equation, whose numbering
-would be drawn next to every display equation."
+would be drawn next to every display equation, and those for tables."
   (let ((text (typst-overlay-code-node-text code-node)))
     (or (string-match-p "\\`[ \t\n]*#\\(?:let\\|import\\)\\(?:[^[:alnum:]_-]\\|\\'\\)"
                         text)
+        (string-match-p typst-overlay--set-table-regexp text)
         (and (string-match "\\`[ \t\n]*#set[ \t\n]+math\\.\\([[:alnum:]_-]+\\)" text)
              (not (equal (match-string 1 text) "equation"))))))
 
@@ -1549,6 +1562,42 @@ Each image keeps its SVG data, so nothing is read or compiled."
           "      - measure(text(bottom-edge: \"baseline\", body)).height)\n"
           "    place(link(\"typst-overlay-depth:\" + str(depth.pt()), box()))\n"
           "  }\n"
+          "}\n"
+          ;; There is no page to fill, so columns and rows that share
+          ;; the space left, as in 1fr, would be empty.  They fit their
+          ;; content instead, and a table wider than the text of an A4
+          ;; page is wrapped to that.
+          "#let typst-overlay-table(it) = {\n"
+          "  let fit(size) = if type(size) == fraction { auto } else { size }\n"
+          "  let (children, ..fields) = it.fields()\n"
+          "  let fitted = fields\n"
+          "  for name in (\"columns\", \"rows\", \"column-gutter\", \"row-gutter\") {\n"
+          "    let sizes = fields.at(name, default: none)\n"
+          "    if type(sizes) == array { fitted.insert(name, sizes.map(fit)) }\n"
+          "  }\n"
+          "  if fitted != fields {\n"
+          "    let _ = fitted.remove(\"label\", default: none)\n"
+          "    table(..fitted, ..children)\n"
+          "  } else {\n"
+          "    context if measure(it).width > 16cm { block(width: 16cm, it) } else { it }\n"
+          "  }\n"
+          "}\n"
+          ;; Black becomes the color of the text in the buffer, which
+          ;; may be light too, so on a light fill text is almost black,
+          ;; #010101, which stays as it is.
+          "#let typst-overlay-cell(it) = {\n"
+          "  if type(it.fill) == color {\n"
+          "    let (lightness, .., alpha) = oklab(it.fill).components()\n"
+          "    if lightness > 65% and alpha > 50% { set text(fill: luma(1)); it } else { it }\n"
+          "  } else { it }\n"
+          "}\n"
+          ;; What they refer to is elsewhere in the document, so they
+          ;; are drawn as written, or a link as its text.
+          "#let typst-overlay-references(body) = {\n"
+          "  show ref: it => [\\@#str(it.target)]\n"
+          "  show cite: it => [\\@#str(it.key)]\n"
+          "  show link: it => if type(it.dest) == label { it.body } else { it }\n"
+          "  body\n"
           "}\n")
   "Typst source that starts every batch.")
 
@@ -1579,21 +1628,29 @@ from DIR are made absolute in ROOT, see `typst-overlay--root-paths'."
         (typst-overlay--root-paths prelude dir root)
       prelude)))
 
-(defun typst-overlay--job-block (element prelude)
+(defun typst-overlay--job-block (element prelude &optional dir root)
   "Return a Typst block rendering ELEMENT with PRELUDE.
 PRELUDE is from `typst-overlay--job-prelude'.  The block ends in a
-newline.
+newline.  If DIR and ROOT are given, the relative paths of images in
+ELEMENT are made absolute, see `typst-overlay--root-paths'.
 
 Equations are measured by their ink, but a drawing lays out its labels
 by Typst's default text edges, as in the document.  Typst lets inline
 equations reach beyond those, by up to 0.455em, so a drawing gets room
 above and below for labels at its edge, or they would be cut off."
   (let* ((text (typst-overlay-element-text element))
-         (drawing (not (string-prefix-p "$" text))))
+         (drawing (not (string-prefix-p "$" text)))
+         (text (if (and drawing dir root)
+                   (typst-overlay--root-paths text dir root)
+                 text)))
     (concat
      "#[\n"
      (and drawing
-          "#set text(top-edge: \"cap-height\", bottom-edge: \"baseline\")\n")
+          (concat
+           "#set text(top-edge: \"cap-height\", bottom-edge: \"baseline\")\n"
+           "#show table: typst-overlay-table\n"
+           "#show table.cell: typst-overlay-cell\n"
+           "#show: typst-overlay-references\n"))
      prelude
      ;; Number each equation as if compiled on its own.
      "#counter(math.equation).update(0)\n"
@@ -1633,7 +1690,7 @@ see `typst-overlay--prelude-check'."
       (let* ((element (typst-overlay-job-element job))
              (prelude (typst-overlay--job-prelude element dir root))
              (prelude-hash (typst-overlay-element-prelude-hash element))
-             (block (typst-overlay--job-block element prelude))
+             (block (typst-overlay--job-block element prelude dir root))
              check)
         (unless (or (string-empty-p prelude) (member prelude-hash checked))
           (push prelude-hash checked)
@@ -1660,25 +1717,32 @@ above DIR in their project, as in #import \"../defs.typ\"."
         root
       dir)))
 
+(defconst typst-overlay--path-regexp
+  (concat typst-overlay--import-regexp
+          "\\|\\_<image([ \t\n]*\"\\([^\"]*\\)\"")
+  "Regexp matching code that reads a file.
+Its first group is the path of an import, and its second of an image.")
+
 (defun typst-overlay--root-paths (prelude dir root)
-  "Return PRELUDE with its relative paths from DIR made absolute in ROOT.
+  "Return PRELUDE, or other code, with paths from DIR made absolute in ROOT.
 Typst reads the source from stdin as if it were a file in ROOT, so a
 relative path in #import \"defs.typ\" would be looked up in ROOT, not
 in DIR next to the buffer's file.  Written from ROOT, as in
 #import \"/sub/defs.typ\", it is found wherever DIR is.  Paths of
-#import and #include are rewritten; package and absolute paths are
+#import, #include and image(...) are rewritten; package and absolute paths are
 left alone, as are those outside ROOT, which typst then reports."
   (if (string= dir root)
       prelude
     (with-temp-buffer
       (insert prelude)
       (goto-char (point-min))
-      (while (re-search-forward typst-overlay--import-regexp nil t)
-        (let* ((written (match-string 1))
+      (while (re-search-forward typst-overlay--path-regexp nil t)
+        (let* ((group (if (match-beginning 1) 1 2))
+               (written (match-string group))
                (path (save-match-data (expand-file-name written dir))))
           (when (and (not (string-match-p "\\`[/@]" written))
                      (string-prefix-p root path))
-            (replace-match (concat "/" (file-relative-name path root)) t t nil 1))))
+            (replace-match (concat "/" (file-relative-name path root)) t t nil group))))
       (buffer-string))))
 
 (defun typst-overlay--compile-errors (output)
