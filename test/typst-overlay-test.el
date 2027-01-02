@@ -205,17 +205,31 @@ The case name is part of the compared value so failures show it."
     ("with a function in it" "#diagram(n => $#n$)" () ("#diagram(n => $#n$)"))
     ("broken equation in it" "#diagram($a$, $frac(1, 2$) and $b$"
      ("$a$" "$frac(1, 2$" "$b$") ("#diagram($a$, $frac(1, 2$)" "$b$"))
+    ("as an argument, beside math" "#figure(diagram($x$), caption: [$c$])"
+     ("$x$" "$c$") ("diagram($x$)" "$c$"))
+    ("as a named argument" "#f(body: cetz.canvas($x$))" ("$x$") ("cetz.canvas($x$)"))
+    ("as an argument of an argument" "#align(center, box(diagram($x$)[$y$]))"
+     ("$x$" "$y$") ("diagram($x$)[$y$]"))
+    ("in an array" "#f((diagram($x$), $y$))" ("$x$" "$y$") ("diagram($x$)" "$y$"))
+    ("as an argument of another drawing" "#diagram(diagram($x$))"
+     ("$x$") ("#diagram(diagram($x$))"))
+    ("broken equation in an argument" "#figure(diagram($frac(1, 2$)) and $b$"
+     ("$frac(1, 2$" "$b$") ("diagram($frac(1, 2$)" "$b$"))
     ("after a broken equation" "$frac(1, 2$ and #diagram($x$)"
      ("$frac(1, 2$" "$x$") ("$frac(1, 2$" "#diagram($x$)"))
     ;; Not drawn
     ("in math, which is drawn" "$ x #diagram($y$) $"
      ("$ x #diagram($y$) $") ("$ x #diagram($y$) $"))
     ("in math that is not drawn" "#let f = $x #[#diagram($y$)]$" () ())
-    ("as an argument: its math is" "#align(center, diagram($x$))" ("$x$") ("$x$"))
     ("other names" "#diagrams($x$) #canvas($y$) #f.diagram($z$)"
      ("$x$" "$y$" "$z$") ("$x$" "$y$" "$z$"))
     ("no call" "#diagram $x$" ("$x$") ("$x$"))
-    ("field of a call" "#diagram($x$).body" () ())
+    ("field of a call" "#diagram($x$).body #f(diagram($x$).body)" () ())
+    ("as an argument in math" "$ #box(diagram($x$)) $"
+     ("$ #box(diagram($x$)) $") ("$ #box(diagram($x$)) $"))
+    ("as an argument in a function" "#f(x => box(diagram($x$)))" () ())
+    ("as an argument in #let" "#let d = box(diagram($x$))" () ())
+    ("as an argument in #set" "#set page(header: diagram($x$))" () ())
     ("bound by #let" "#let d = diagram($x$)" () ())
     ("in a function" "#let f(x) = [#diagram($x$)]" () ())
     ("in a show rule's function" "#show heading: it => [#diagram($x$)]" () ())
@@ -576,9 +590,10 @@ Return its record.  EDIT is as in `typst-overlay-test--relocate-cases'."
 
 (ert-deftest typst-overlay-test-job-block-drawing ()
   "Only drawings get Typst's default text edges, and room for their labels."
-  (pcase-dolist (`(,text ,drawing) '(("$x$" nil) ("#diagram($x$)" t)))
+  (pcase-dolist (`(,text ,drawing) '(("$x$" nil) ("#diagram($x$)" t) ("diagram($x$)" t)))
     (let ((block (typst-overlay--job-block (typst-overlay-test--element 1 text)
                                            "#let k = 1\n")))
+      (should (string-search (if drawing "= [#diagram($x$)]" "= [$x$]") block))
       (should (eq drawing (string-prefix-p "#[\n#set text(top-edge: \"cap-height\""
                                            block)))
       (should (eq drawing (and (string-search "#pad(" block) t)))
@@ -1098,7 +1113,8 @@ See `typst-overlay-test--edit-cases'."
               (cond
                ((overlay-get overlay 'typst-overlay-error) (concat text " failed"))
                ((string-match "<!-- \\(.*\\) -->" data)
-                (if (equal (match-string 1 data) text)
+                ;; An argument is compiled with a # before it.
+                (if (member (match-string 1 data) (list text (concat "#" text)))
                     text
                   (format "%s showing %s" text (match-string 1 data)))))))
           (sort (seq-filter (lambda (overlay)
@@ -1337,6 +1353,12 @@ A failure shows what had been typed when other equations changed."
     ("definition edited: only the drawing using it is compiled"
      "#let k = 1\n\n$a$ and #diagram($k$)" ((replace "k = 1" "k = 2"))
      ("#diagram($k$)") ("$a$" "#diagram($k$)"))
+    ("as an argument, its caption edited: kept"
+     "#figure(diagram($x$), caption: [$c$ one])" ((replace "one" "two"))
+     () ("diagram($x$)" "$c$"))
+    ("as an argument, edited: only it is compiled"
+     "#figure(diagram($x$), caption: [$c$])" ((replace "$x$" "$y$"))
+     ("#diagram($y$)") ("diagram($y$)" "$c$"))
     ("definition in its block edited: only it is compiled"
      "$a$ #box[#let k = 1\n#diagram($k$)]" ((replace "k = 1" "k = 2"))
      ("#diagram($k$)") ("$a$" "#diagram($k$)"))
@@ -1366,6 +1388,8 @@ A failure shows what had been typed when other equations changed."
      "#diagram($ A -> B $, edge(\"->\"))")
     ("drawing over lines" "In $a$.\n\n@\n\nThen #diagram($b$) and $c$."
      "#cetz.canvas({\n  content((0, 0), $x$)\n})")
+    ("drawing as an argument" "In $a$.\n\n@\n\nThen #diagram($b$) and $c$."
+     "#figure(diagram($x$), caption: [$y$])")
     ("equation beside a drawing" "In #diagram($a$) @ then #diagram($b$)."
      "$norm(x)^2$"))
   "Typing cases after `typst-overlay-test--drawing-imports'.")
@@ -2240,6 +2264,11 @@ returns for it.")
 Text $x$ and #diagram($ A -> B $)."
      (2)
      (("$x$" . inline) ("#diagram($ A -> B $)" . display)))
+    ("drawing as an argument"
+     "#import \"@preview/fletcher:0.0.1\": diagram\n
+#figure(diagram($ A -> B $), caption: [From $A$])"
+     (2)
+     (("diagram($ A -> B $)" . display) ("$A$" . inline)))
     ("broken equation in a drawing: it fails alone"
      "#import \"@preview/fletcher:0.0.1\": diagram\n
 Text $x$ and #diagram($nope$)."
