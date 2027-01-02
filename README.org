@@ -133,12 +133,12 @@ All options are available via =M-x customize-group RET typst-overlay=.
 |-------------------------------------+---------------------------------------+-------------------------------------------------------------------+---------------------------|
 | Variable                            | Description                           | Values                                                            | Default                   |
 |-------------------------------------+---------------------------------------+-------------------------------------------------------------------+---------------------------|
-| =typst-overlay-scale=               | Equation size relative to the text    | Float or integer                                                  | =1.0=                     |
+| =typst-overlay-scale=               | Equation size relative to the text    | Number                                                            | =1.0=                     |
 | =typst-overlay-cache-directory=     | Directory for cached SVG files        | Folder                                                            | =~/.cache/typst-overlay/= |
 | =typst-overlay-cache-max-age=       | Days before unused images are deleted | Integer, or =nil= (never)                                         | =30=                      |
 | =typst-overlay-max-active-compiles= | Max concurrent compilation processes  | Integer, at least 1                                               | =8=                       |
 | =typst-overlay-extra-prelude=       | Extra typst prelude code              | String                                                            | =""=                      |
-| =typst-overlay-idle-refresh-delay=  | Idle seconds before re-rendering      | Float, integer or =nil= (only when you refresh)                   | =0.25=                    |
+| =typst-overlay-idle-refresh-delay=  | Idle seconds before re-rendering      | Number, or =nil= (only when you refresh)                          | =0.25=                    |
 | =typst-overlay-preview=             | Show the edited equation beside it    | =t= or =nil=                                                      | =t=                       |
 | =typst-overlay-system-fonts=        | Let typst use the system's fonts      | =t= or =nil=                                                      | =nil=                     |
 | =typst-overlay-font-paths=          | Extra folders to search for fonts     | List of folders                                                   | =nil=                     |
