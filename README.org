@@ -21,16 +21,18 @@ typst-overlay is on [[https://melpa.org/#/typst-overlay][MELPA]]. With MELPA in 
 #+begin_src emacs-lisp
   (use-package typst-overlay
     :ensure t
+    ;; Neither is on by default: typst-overlay-mode renders equations,
+    ;; and flymake-mode lists those that fail to compile
+    :hook ((typst-ts-mode . typst-overlay-mode)
+           (typst-ts-mode . flymake-mode))
     :custom
     ;; Report equations that fail to compile to Flymake in Typst
     ;; buffers too, not only in org buffers (see below)
     (typst-overlay-use-flymake t)
-    ;; Optional: shown values are the defaults
+    ;; Optional: these three are set to their defaults
     (typst-overlay-scale 1.0)
     (typst-overlay-max-active-compiles 8)
-    (typst-overlay-idle-refresh-delay 0.25)
-    :hook ((typst-ts-mode . typst-overlay-mode)
-           (typst-ts-mode . flymake-mode)))
+    (typst-overlay-idle-refresh-delay 0.25))
 #+end_src
 To render math in org buffers too, add =(org-mode . typst-overlay-mode)= and =(org-mode . flymake-mode)= to =:hook=.
 
