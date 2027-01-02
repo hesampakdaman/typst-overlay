@@ -135,8 +135,8 @@ All options are available via =M-x customize-group RET typst-overlay=.
 |-------------------------------------+---------------------------------------+-------------------------------------------------------------------+---------------------------|
 | =typst-overlay-scale=               | Equation size relative to the text    | Number                                                            | =1.0=                     |
 | =typst-overlay-cache-directory=     | Directory for cached SVG files        | Folder                                                            | =~/.cache/typst-overlay/= |
-| =typst-overlay-cache-max-age=       | Days before unused images are deleted | Number, or =nil= (never)                                          | =30=                      |
-| =typst-overlay-max-active-compiles= | Max concurrent compilation processes  | Number, at least 1                                                | =8=                       |
+| =typst-overlay-cache-max-age=       | Days before unused images are deleted | Integer, or =nil= (never)                                         | =30=                      |
+| =typst-overlay-max-active-compiles= | Max concurrent compilation processes  | Integer, at least 1                                               | =8=                       |
 | =typst-overlay-extra-prelude=       | Extra typst prelude code              | String                                                            | =""=                      |
 | =typst-overlay-idle-refresh-delay=  | Idle seconds before re-rendering      | Number, or =nil= (only when you refresh)                          | =0.25=                    |
 | =typst-overlay-preview=             | Show the edited equation beside it    | =t= or =nil=                                                      | =t=                       |
