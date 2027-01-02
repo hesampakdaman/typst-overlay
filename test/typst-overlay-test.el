@@ -296,6 +296,10 @@ The last two are what is found without and with
      ("$x$" "#fig($y$)"))
     ("the package's name taken" "#let diagram(x) = [#x]\n#diagram($x$)" ("$x$"))
     ("in code" "#{ let fig(r) = diagram(r) }\n#fig($x$)" ("$x$"))
+    ("as a parameter" "#let d = diagram($x$)\n#let f(d) = d\n#let g(diagram: 1) = diagram(2)\n#f($y$) #g($z$)"
+     ("$y$" "$z$"))
+    ("imported in a block" "#box[#import \"@preview/cetz:0.0.1\": canvas\n#canvas($x$)]\n#canvas($y$)"
+     ("#canvas($x$)" "$y$"))
     ("as names of arguments" "#let d = diagram($x$)\n#let f(d) = [#d]\n#f(d: $y$)" ("$y$")))
   "Cases of names defined with #let: (NAME INPUT EXPECTED).
 `typst-overlay-test--drawing-imports' comes before INPUT.")
@@ -1413,6 +1417,12 @@ A failure shows what had been typed when other equations changed."
     ("own function no longer draws: its math is drawn instead"
      "#let fig(r) = diagram(r)\n$a$ and #fig($x$)" ((replace "= diagram" "= box"))
      ("$x$") ("$a$" "$x$"))
+    ("name becoming a longer one: gone"
+     "#let d = diagram($x$)\n$a$ and #d Z" ((replace " Z" "iagram( Z"))
+     () ("$a$"))
+    ("argument becoming a longer name: gone"
+     "#let d = diagram($x$)\n$a$ and #figure(d) Z" ((replace ") Z" "ot( Z"))
+     () ("$a$"))
     ;; Imports are in every prelude, so all is compiled again.
     ("import edited: its math is drawn instead"
      "$a$ and #diagram($x$)" ((replace ": diagram" ": node"))

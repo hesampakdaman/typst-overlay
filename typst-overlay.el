@@ -360,6 +360,23 @@ call before the content, so the name is that of the innermost."
                    'function))
           'function))))))
 
+(defun typst-overlay--scope-end (node)
+  "Return where what the `code' node NODE defines is no longer visible.
+That is the end of the content block or code it is in, or of the buffer."
+  (let ((scope (typst-overlay--enclosing-code node)))
+    (if scope (treesit-node-end scope) (1+ (point-max)))))
+
+(defun typst-overlay--parameter-p (name pattern)
+  "Return non-nil if NAME is a parameter of PATTERN, as in fig(x, y: 1)."
+  (seq-some (lambda (parameter)
+              (equal name
+                     (treesit-node-text
+                      (or (treesit-node-child-by-field-name parameter "field")
+                          parameter)
+                      t)))
+            (treesit-node-children
+             (car (last (treesit-node-children pattern t))) t)))
+
 (defun typst-overlay--let-drawing (let names)
   "Return (NAME . KIND) for the `let' node LET, or nil.
 NAME is what it defines, if that is a single name, and KIND what it
@@ -373,7 +390,13 @@ defined before it."
       ;; #let fig(x) = diagram(...)
       ("call" (cons (treesit-node-text
                      (treesit-node-child-by-field-name pattern "item") t)
-                    (and (eq kind 'value) 'function))))))
+                    (and (eq kind 'value)
+                         ;; In #let f(d) = d, the parameter is meant.
+                         (not (typst-overlay--parameter-p
+                               (car (split-string (treesit-node-text value t)
+                                                  "[^[:alnum:]_-]"))
+                               pattern))
+                         'function))))))
 
 (defun typst-overlay--drawing-names (captures)
   "Return the names in the buffer that stand for drawings.
@@ -404,7 +427,9 @@ a drawing, or a function of one, adds its name, as in
                  (items (cdr (treesit-node-children node t)))
                  (module nil))
              (cl-flet ((add (name)
-                         (push (list name 'function (treesit-node-end node) (1+ (point-max)))
+                         (push (list name 'function (treesit-node-end node)
+                                     (typst-overlay--scope-end
+                                      (treesit-node-parent node)))
                                names)))
                (if (null items)
                    (setq module (car drawing))
@@ -431,12 +456,9 @@ a drawing, or a function of one, adds its name, as in
                      ((equal (treesit-node-type let) "let"))
                      (drawing (typst-overlay--let-drawing let names))
                      ;; Others matter only if they hide a drawing's name.
-                     ((or (cdr drawing) (assoc (car drawing) names)))
-                     (scope (or (typst-overlay--enclosing-code node) t))
-                     ((or (eq scope t)
-                          (equal (treesit-node-type scope) "content"))))
+                     ((or (cdr drawing) (assoc (car drawing) names))))
            (push (list (car drawing) (cdr drawing) (treesit-node-end node)
-                       (if (eq scope t) (1+ (point-max)) (treesit-node-end scope)))
+                       (typst-overlay--scope-end node))
                  names)))))
     names))
 
@@ -1957,12 +1979,23 @@ the next refresh."
          (artifact (typst-overlay--show-image record artifact))
          (t (typst-overlay--show-error record error state)))))))
 
+(defun typst-overlay--name-char-p (char)
+  "Return non-nil if CHAR, which may be nil, can be in a Typst name."
+  (and char (string-match-p "[[:alnum:]_-]" (char-to-string char))))
+
 (defun typst-overlay--text-unchanged-p (record)
   "Return non-nil if RECORD's overlay is still over its equation's text.
-It is not if the text was edited since, or if a refresh deleted the
-overlay because the equation is gone."
-  (let ((overlay (typst-overlay-record-overlay record)))
+It is not if the text was edited since, if a refresh deleted the
+overlay because the equation is gone, or if the name of a drawing is
+now part of a longer one, as when #d becomes #dot."
+  (let* ((overlay (typst-overlay-record-overlay record))
+         (beg (overlay-start overlay))
+         (end (overlay-end overlay)))
     (and (overlay-buffer overlay)
+         (not (or (and (typst-overlay--name-char-p (char-before end))
+                       (typst-overlay--name-char-p (char-after end)))
+                  (and (typst-overlay--name-char-p (char-after beg))
+                       (typst-overlay--name-char-p (char-before beg)))))
          (string= (buffer-substring-no-properties (overlay-start overlay)
                                                   (overlay-end overlay))
                   (typst-overlay-element-text
