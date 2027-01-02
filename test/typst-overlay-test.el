@@ -314,6 +314,7 @@ The last two are what is found without and with
     ("in another table" "#table(table($x$), $y$)" ("#table(table($x$), $y$)"))
     ("broken equation in it" "#table($a$, $frac(1, 2$) and $b$"
      ("#table($a$, $frac(1, 2$)" "$b$"))
+    ("by its full name" "#std.table($x$)" ("#std.table($x$)"))
     ("by another name" "#let t = table($x$)\n#let three = table.with(columns: 3)\n#t #three($y$)"
      ("#t" "#three($y$)"))
     ;; Not drawn
@@ -671,7 +672,7 @@ Return its record.  EDIT is as in `typst-overlay-test--relocate-cases'."
       (should (string-search (if drawing "= [#diagram($x$)]" "= [$x$]") block))
       (should (eq drawing (string-prefix-p "#[\n#set text(top-edge: \"cap-height\""
                                            block)))
-      (should (eq drawing (and (string-search "#pad(" block) t)))
+      (should (eq drawing (and (string-search "#typst-overlay-drawing(" block) t)))
       (should (eq drawing (and (string-search "#show table: " block) t)))
       (should (eq (not drawing)
                   (and (string-search "#typst-overlay-depth(" block) t))))))
@@ -685,11 +686,14 @@ Return its record.  EDIT is as in `typst-overlay-test--relocate-cases'."
     (should (equal (rebase "#include \"part.typ\"") "#include \"/sub/part.typ\""))
     (should (equal (rebase "#table(image(\"a.png\"), image(\n  \"../b.png\", width: 1cm))")
                    "#table(image(\"/sub/a.png\"), image(\n  \"/b.png\", width: 1cm))"))
+    (should (equal (rebase "#let d = csv(\"d.csv\")\n#table(image(width: 1cm, \"a.png\"))")
+                   "#let d = csv(\"/sub/d.csv\")\n#table(image(width: 1cm, \"/sub/a.png\"))"))
     ;; Packages, absolute paths and paths outside the root are kept.
     (dolist (prelude '("#import \"@preview/physica:0.9.5\": *"
                        "#import \"/common.typ\""
                        "#image(\"/a.png\")"
                        "#my-image(\"a.png\")"
+                       "#image(logo, format: \"png\")"
                        "#import \"../../outside.typ\""
                        "#let path = \"defs.typ\""))
       (should (equal (rebase prelude) prelude)))
@@ -785,7 +789,7 @@ MESSAGE is the error it reports there."
 (defun typst-overlay-test--source-equations (source)
   "Return the equation texts in batch SOURCE, one per page, in order."
   (let ((start 0) equations)
-    (while (string-match "^#let typst-overlay-math = \\[\\(\\(?:.\\|\n\\)*?\\)]\n#\\(?:pad(y: 4pt, typst-overlay-math)\\|typst-overlay-math\\)$"
+    (while (string-match "^#let typst-overlay-math = \\[\\(\\(?:.\\|\n\\)*?\\)]\n#\\(?:typst-overlay-drawing(typst-overlay-math)\\|typst-overlay-math\\)$"
                          source start)
       (push (match-string 1 source) equations)
       (setq start (match-end 0)))
@@ -815,6 +819,7 @@ and `compiled' the equations compiled, in order."
          (pending nil)
          (batches nil)
          (compiled nil)
+         (typst-overlay--undrawable (make-hash-table :test #'equal))
          (behavior ,behavior))
      (unwind-protect
          (cl-letf (((symbol-value 'typst-overlay-cache-directory)
@@ -1020,12 +1025,13 @@ refresh, so the equation is rendered once typst can start."
                             (typst-overlay--prelude-table))))
                     (write (file text)
                       (write-region text nil (expand-file-name file root))))
-            (dolist (text '("#import \"defs.typ\": f" "#include \"/top.typ\""))
+            (dolist (text '("#import \"defs.typ\": f" "#include \"/top.typ\""
+                            "#let d = csv(\"defs.typ\")" "#let i = image(\"/top.typ\")"))
               (write "sub/defs.typ" "1")
               (write "top.typ" "1")
               (let ((before (hash text)))
                 (should (equal (hash text) before))
-                (write (if (string-search "defs" text) "sub/defs.typ" "top.typ") "2")
+                (write (if (string-search "defs" text) "sub/defs.typ" "top.typ") "22")
                 (should-not (equal (hash text) before))))
             ;; Packages are not read.
             (should (equal (typst-overlay--imports-hash
@@ -1474,6 +1480,51 @@ A failure shows what had been typed when other equations changed."
      "$a$ and #canvas($x$)" ((replace "cetz:0.0.1\"" "cetz:0.0.1\": canvas"))
      ("$a$" "#canvas($x$)") ("$a$" "#canvas($x$)")))
   "Edit cases after `typst-overlay-test--drawing-imports'.")
+
+(defconst typst-overlay-test--table-edit-cases
+  '(("fails: what is in it is shown instead, with its own errors"
+     "$a$ and #table($x$, [$y$], $BAD$)" ()
+     () ("$a$" "$x$" "$y$" "$BAD$ failed"))
+    ("fails outside its equations: no error"
+     "$a$ and #figure(table([BAD], $x$), caption: [$c$])" ()
+     () ("$a$" "$x$" "$c$"))
+    ("fails, without equations: nothing shown"
+     "#let t = table([BAD])\n$a$ and #t" () () ("$a$"))
+    ("one in it is still drawn"
+     "#table([BAD], table($x$), $y$)" () () ("table($x$)" "$y$"))
+    ("fails, then mended: drawn"
+     "$a$ and #table($x$, $BAD$)" ((replace "$BAD$" "$b$"))
+     ("#table($x$, $b$)") ("$a$" "#table($x$, $b$)"))
+    ("drawn, then broken: what is in it is shown"
+     "$a$ and #table($x$, $b$)" ((replace "$b$" "$BAD$"))
+     ("#table($x$, $BAD$)" "$x$" "$BAD$") ("$a$" "$x$" "$BAD$ failed"))
+    ("fails, text around it edited: not compiled again"
+     "$a$ and #table($x$, [BAD])" ((replace "and" "or")) () ("$a$" "$x$"))
+    ("fails, all compiled again: tried again"
+     "#table($x$, [BAD])" (force) ("#table($x$, [BAD])" "$x$") ("$x$"))
+    ("syntax error in it"
+     "#table($a$, $frac(1, 2 BAD$) and $b$" ()
+     () ("$a$" "$frac(1, 2 BAD$ failed" "$b$")))
+  "Edit cases for tables, as in `typst-overlay-test--edit-cases'.")
+
+(ert-deftest typst-overlay-test-table-edits ()
+  "A table that cannot be drawn is replaced by what is in it."
+  (skip-unless (treesit-language-available-p 'typst))
+  (let ((typst-overlay-test--setup #'typst-overlay-test--setup-typst))
+    (typst-overlay-test--run-edit-cases typst-overlay-test--table-edit-cases)))
+
+(ert-deftest typst-overlay-test-table-too-large ()
+  "A table Emacs cannot draw is replaced by what is in it, also from the cache."
+  (skip-unless (treesit-language-available-p 'typst))
+  (let ((typst-overlay-test--setup #'typst-overlay-test--setup-typst))
+    (typst-overlay-test--with-batches "$a$ and #table($x$)" #'ignore
+      (cl-letf (((symbol-function 'typst-overlay--too-large-p) #'always))
+        (run-compiles)
+        (should (equal (typst-overlay-test--shown) '("$a$" "$x$")))
+        (clrhash typst-overlay--undrawable)
+        (typst-overlay-mode -1)
+        (typst-overlay-mode 1)
+        (should (equal (typst-overlay-test--shown) '("$a$" "$x$")))))))
 
 (defconst typst-overlay-test--drawing-typing-cases
   '(("drawing" "= A\n\nIn $a$.\n\n@\n\nThen $b$ and #diagram($c$).\n\n= B\n\nLater $d$."
@@ -2371,7 +2422,15 @@ Text $x$ and #diagram($ A -> B $)."
      "#import \"@preview/fletcher:0.0.1\": diagram\n
 Text $x$ and #diagram($nope$)."
      (2 1)
-     (("$x$" . inline) ("#diagram($nope$)" . "unknown variable: nope"))))
+     (("$x$" . inline) ("#diagram($nope$)" . "unknown variable: nope")))
+    ("table, with references and an image"
+     "#table(columns: 1fr, [@a], image(\"a.svg\"), $x$)"
+     (1)
+     (("#table(columns: 1fr, [@a], image(\"a.svg\"), $x$)" . display)))
+    ("table that needs the rest of the document"
+     "#table($x$, context query(<a>).first(), $nope$)"
+     (1 2 1)
+     (("$x$" . inline) ("$nope$" . "unknown variable: nope"))))
   "End-to-end cases for Typst buffers.
 As in `typst-overlay-test--end-to-end-cases'.")
 
@@ -2409,6 +2468,7 @@ in points and, if inline, a depth.  Otherwise it is the image."
                  (typst-overlay-cache-directory (expand-file-name "cache/" dir))
                  (typst-overlay-max-active-compiles 1)
                  (typst-overlay-extra-prelude "")
+                 (project-vc-extra-root-markers '(".typst-overlay-test-root"))
                  (batches nil)
                  (compile-async (symbol-function 'typst-overlay--compile-async)))
       (unwind-protect
@@ -2422,8 +2482,13 @@ in points and, if inline, a depth.  Otherwise it is the image."
                     ((symbol-function 'create-image)
                      (lambda (data _type _data-p &rest props)
                        (append (list 'image :type 'svg :data data) props))))
+            ;; In a folder of a project, next to an image.
+            (make-directory (expand-file-name "sub/" dir))
+            (write-region "" nil (expand-file-name ".typst-overlay-test-root" dir))
+            (write-region "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"/>"
+                          nil (expand-file-name "sub/a.svg" dir))
             (with-temp-buffer
-              (setq buffer-file-name (expand-file-name "test.org" dir))
+              (setq buffer-file-name (expand-file-name "sub/test.org" dir))
               (insert text)
               (funcall setup)
               (typst-overlay-mode 1)
@@ -2473,9 +2538,21 @@ in points and, if inline, a depth.  Otherwise it is the image."
   '(("shares of the page's width fit the content"
      "#table(columns: (1fr, 2fr), rows: 1fr, gutter: 1fr, [a], [bc])"
      "#table(columns: (auto, auto), rows: (auto,), gutter: auto, [a], [bc])")
-    ("a wide table is wrapped"
-     "#table(columns: 2, [a], lorem(60))"
-     "#block(width: 16cm, table(columns: 2, [a], lorem(60)))")
+    ("so do percentages, and nested ones"
+     "#table(columns: (25%, 75%), rows: 50%, [a], table(columns: (10%, 1fr), [b], [c]))"
+     "#table(columns: 2, [a], table(columns: 2, [b], [c]))")
+    ("lengths are kept"
+     "#table(columns: (2cm, 1fr), rows: 1cm, [a], [b])"
+     "#table(columns: (auto, auto), rows: auto, block(width: 2cm - 10pt, height: 1cm - 10pt)[a], [b])")
+    ("a wide table is wrapped, and the page is as wide"
+     "#table(block(width: 100%, lorem(60)))"
+     "#table(columns: 16cm, lorem(60))")
+    ("a fill is never the color of the text"
+     "#table(columns: 2, fill: (x, y) => if x == 0 { black }, table.header(table.cell(fill: black)[a], [b]), [c], table.cell(fill: black)[d])"
+     "#table(columns: 2, fill: (luma(1), none), table.header([a], table.cell(fill: none)[b]), [c], table.cell(fill: luma(1))[d])")
+    ("names the document takes"
+     "#let (pad, counter, layout, measure, block) = (1, 1, 1, 1, 1)\n#table([a])"
+     "#table([a])")
     ("references are drawn as written"
      "#table([@a @b[p. 1]], cite(<c>), link(<d>)[e])"
      "#table([\\@#str(\"a\") \\@#str(\"b\")], [\\@#str(\"c\")], [e])")
@@ -2502,6 +2579,7 @@ in points and, if inline, a depth.  Otherwise it is the image."
                     (list status (buffer-string))))))
       (let ((image (draw table)))
         (should (equal (list name 0) (list name (car image))))
+        (should (string-search "PNG" (cadr image)))
         (should (equal (list name t) (list name (equal image (draw same)))))))))
 
 (provide 'typst-overlay-test)

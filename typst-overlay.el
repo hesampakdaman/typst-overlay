@@ -313,7 +313,10 @@ returned in document order."
   beg
   end
   text
-  text-hash)
+  text-hash
+  inner)     ;; for a table, a function returning the render nodes in it, which
+             ;; are shown instead if it cannot be drawn.  To be called before
+             ;; the buffer changes.
 
 (defun typst-overlay--span-render-node (beg end)
   "Return a render node for the text from BEG to END."
@@ -330,10 +333,17 @@ returned in document order."
   '(("cetz" . "canvas") ("fletcher" . "diagram"))
   "Typst packages that draw: (PACKAGE . FUNCTION), FUNCTION being what draws.")
 
+(defconst typst-overlay--drawing-results
+  '((function . value) (table-function . table))
+  "Kinds of names that stand for drawings: (KIND . RESULT).
+KIND is that of a function that draws, and RESULT that of the drawing
+it returns.  Tables have their own, as one that fails is not shown as
+an error, see `typst-overlay-render-node-inner'.")
+
 (defun typst-overlay--drawing-name-kind (name pos names)
   "Return what NAME stands for at POS, as far as drawings go.
-That is `function' for a function that draws, `value' for a drawing,
-or nil.  NAMES is from `typst-overlay--drawing-names'."
+That is a kind in `typst-overlay--drawing-results', or nil.
+NAMES is from `typst-overlay--drawing-names'."
   (cl-loop for (other kind beg end) in names
            when (and (< beg pos end) (equal other name))
            return kind))
@@ -352,14 +362,13 @@ call before the content, so the name is that of the innermost."
       (let ((name (treesit-node-text node t)))
         (cond
          ((not call) (typst-overlay--drawing-name-kind name pos names))
-         ((eq (typst-overlay--drawing-name-kind name pos names) 'function)
-          'value)
+         ((cdr (assq (typst-overlay--drawing-name-kind name pos names)
+                     typst-overlay--drawing-results)))
          ;; diagram.with(...) is the function with some arguments set.
-         ((and (string-suffix-p ".with" name)
-               (eq (typst-overlay--drawing-name-kind
-                    (string-remove-suffix ".with" name) pos names)
-                   'function))
-          'function))))))
+         ((string-suffix-p ".with" name)
+          (car (assq (typst-overlay--drawing-name-kind
+                      (string-remove-suffix ".with" name) pos names)
+                     typst-overlay--drawing-results))))))))
 
 (defun typst-overlay--scope-end (node)
   "Return where what the `code' node NODE defines is no longer visible.
@@ -391,13 +400,13 @@ defined before it."
       ;; #let fig(x) = diagram(...)
       ("call" (cons (treesit-node-text
                      (treesit-node-child-by-field-name pattern "item") t)
-                    (and (eq kind 'value)
+                    (and (rassq kind typst-overlay--drawing-results)
                          ;; In #let f(d) = d, the parameter is meant.
                          (not (typst-overlay--parameter-p
                                (car (split-string (treesit-node-text value t)
                                                   "[^[:alnum:]_-]"))
                                pattern))
-                         'function))))))
+                         (car (rassq kind typst-overlay--drawing-results))))))))
 
 (defun typst-overlay--drawing-names (captures)
   "Return the names in the buffer that stand for drawings.
@@ -413,7 +422,9 @@ are called after them: \"cetz.canvas\" after
 drawing, or a function of one, adds its name, as in
 #let fig(x) = canvas(...).  CAPTURES are those of
 `typst-overlay--query-nodes'."
-  (let ((names (list (list "table" 'function 0 (1+ (point-max)))))
+  (let ((names (mapcar (lambda (name)
+                         (list name 'table-function 0 (1+ (point-max))))
+                       '("table" "std.table")))
         modules)
     (pcase-dolist (`(,type . ,node) captures)
       (pcase type
@@ -466,18 +477,22 @@ drawing, or a function of one, adds its name, as in
     names))
 
 (defun typst-overlay--drawing-p (node names)
-  "Return non-nil if NODE, a `code' node or an argument, is a drawing.
-NAMES is from `typst-overlay--drawing-names'."
-  (let ((node (if (equal (treesit-node-type node) "code")
-                  (treesit-node-child node 0 t)
-                node)))
-    (and node (eq (typst-overlay--drawing-kind node names) 'value))))
+  "Return the kind of drawing NODE, a `code' node or an argument, is, or nil.
+It is `value', or `table' for a table.  NAMES is from
+`typst-overlay--drawing-names'."
+  (let* ((node (if (equal (treesit-node-type node) "code")
+                   (treesit-node-child node 0 t)
+                 node))
+         (kind (and node (typst-overlay--drawing-kind node names))))
+    (and (rassq kind typst-overlay--drawing-results)
+         kind)))
 
-(defun typst-overlay--collect-render-nodes (captures first-error)
+(defun typst-overlay--collect-render-nodes (captures first-error &optional names)
   "Collect the math, and the calls to draw, that should be rendered.
 
 CAPTURES are those of `typst-overlay--query-nodes'.  Nodes at or after
-FIRST-ERROR, the first parse error, are skipped.
+FIRST-ERROR, the first parse error, are skipped.  NAMES are those of
+`typst-overlay--drawing-names', if known.
 
 They include every `math` node, and every `code` node and argument, of
 which only drawings are considered, see `typst-overlay--drawing-p'.  All
@@ -509,7 +524,7 @@ outermost one."
                            (cons (treesit-node-start (cdr cap))
                                  (treesit-node-end (cdr cap))))
                          (seq-filter (lambda (cap) (eq (car cap) 'binder)) captures)))
-        (names (typst-overlay--drawing-names captures))
+        (names (or names (typst-overlay--drawing-names captures)))
         ;; End of the last outermost node.  Captures are in document
         ;; order, so one that starts before it is nested in that node.
         (outer-end 0)
@@ -551,8 +566,47 @@ outermost one."
                                            (<= (treesit-node-end node) (cdr binder))))
                                     binders)))
             (setq outer-end (treesit-node-end node))
-            (push (typst-overlay--make-render-node node) result)))))
+            (let ((render-node (typst-overlay--make-render-node node)))
+              (when (and (not (eq (car cap) 'math))
+                         (eq (typst-overlay--drawing-p node names) 'table))
+                (setf (typst-overlay-render-node-inner render-node)
+                      (lambda ()
+                        (typst-overlay--collect-render-nodes
+                         (typst-overlay--captures-inside node captures)
+                         first-error names))))
+              (push render-node result))))))
     (nreverse result)))
+
+(defun typst-overlay--captures-inside (node captures)
+  "Return those of CAPTURES inside NODE, without NODE itself."
+  (let ((beg (treesit-node-start node))
+        (end (treesit-node-end node)))
+    (seq-filter (lambda (cap)
+                  (and (< beg (treesit-node-start (cdr cap)))
+                       (<= (treesit-node-end (cdr cap)) end)))
+                captures)))
+
+(defun typst-overlay--add-broken (nodes broken)
+  "Return render NODES and those of the equations BROKEN, in order.
+BROKEN are (BEG . END) spans.  Those inside one of NODES are left out,
+but are among its inner nodes if it is a table."
+  (dolist (node nodes)
+    (when-let* ((inner (typst-overlay-render-node-inner node))
+                (inside (seq-filter
+                         (lambda (span)
+                           (< (typst-overlay-render-node-beg node) (car span)
+                              (typst-overlay-render-node-end node)))
+                         broken)))
+      (setf (typst-overlay-render-node-inner node)
+            (lambda () (typst-overlay--add-broken (funcall inner) inside)))))
+  (typst-overlay--sort-render-nodes
+   (append nodes
+           (cl-loop for (beg . end) in broken
+                    unless (seq-some (lambda (node)
+                                       (< (typst-overlay-render-node-beg node) beg
+                                          (typst-overlay-render-node-end node)))
+                                     nodes)
+                    collect (typst-overlay--span-render-node beg end)))))
 
 (defun typst-overlay--sort-render-nodes (nodes)
   "Sort render NODES by buffer position."
@@ -608,22 +662,10 @@ a drawing, which then fails as a whole."
          (root (if repair (car repair) root))
          (captures (if repair (typst-overlay--query-nodes root) captures))
          (first-error (if repair (typst-overlay--first-error root) first-error))
-         (render-nodes (typst-overlay--collect-render-nodes captures first-error))
-         (broken (seq-remove
-                  (lambda (span)
-                    (seq-some (lambda (node)
-                                (< (typst-overlay-render-node-beg node)
-                                   (car span)
-                                   (typst-overlay-render-node-end node)))
-                              render-nodes))
-                  (cdr repair))))
+         (render-nodes (typst-overlay--collect-render-nodes captures first-error)))
     (make-typst-overlay-analysis
      :code-nodes (typst-overlay--collect-code-nodes captures)
-     :render-nodes (typst-overlay--sort-render-nodes
-                    (nconc render-nodes
-                           (mapcar (pcase-lambda (`(,beg . ,end))
-                                     (typst-overlay--span-render-node beg end))
-                                   broken)))
+     :render-nodes (typst-overlay--add-broken render-nodes (cdr repair))
      :unfinished (and first-error (list (cons (point-min) (point-max)))))))
 
 (defvar typst-overlay--repair-buffer nil
@@ -934,7 +976,8 @@ Preludes come from Typst export blocks, see
   text
   prelude-text
   prelude-hash
-  cache-key)
+  cache-key
+  table)       ;; non-nil for a table, see `typst-overlay--undrawable'
 
 (defconst typst-overlay--render-version "2"
   "Version of how equations are compiled, part of every cache key.
@@ -976,6 +1019,12 @@ render nodes is built and hashed once."
                                                      preludes)))
                                        typst-overlay--render-version
                                        (typst-overlay--typst-version)
+                                       ;; The files a drawing reads.
+                                       (let ((text (typst-overlay-render-node-text
+                                                    render-node)))
+                                         (unless (string-prefix-p "$" text)
+                                           (typst-overlay--imports-hash
+                                            text preludes)))
                                        ;; Only when changed, so images cached
                                        ;; before these options stay valid.
                                        (and (or typst-overlay-system-fonts
@@ -988,7 +1037,8 @@ render nodes is built and hashed once."
      :text (typst-overlay-render-node-text render-node)
      :prelude-text prelude-text
      :prelude-hash prelude-hash
-     :cache-key cache-key)))
+     :cache-key cache-key
+     :table (and (typst-overlay-render-node-inner render-node) t))))
 
 (defun typst-overlay--prelude-table ()
   "Return an empty table for `typst-overlay--prelude'.
@@ -1014,16 +1064,27 @@ equations are rendered again when one of them changes."
   "Regexp matching a top-level #import or #include of a file.
 Its first group is the path, as written.")
 
+(defconst typst-overlay--path-regexp
+  (concat typst-overlay--import-regexp
+          "\\|\\_<\\(?:image\\|read\\|csv\\|json\\|yaml\\|toml\\|xml\\|cbor\\)"
+          ;; The path may come after other arguments.
+          "(\\(?:[^()\"]*,\\)?[ \t\n]*\"\\([^\"]*\\)\"")
+  "Regexp matching code that names a file to read.
+Its first group is the path of an import, and its second that of an
+image or data.")
+
 (defun typst-overlay--imports-hash (text files)
-  "Return a hash of the files TEXT imports or includes, or \"\" if none.
-Those are the files its #import and #include lines name, not the files
-they import in turn, nor packages.  Relative paths are from the
+  "Return a hash of the files TEXT names, or \"\" if none.
+Those are the files in its #import and #include lines, and in calls
+such as image(\"a.png\") and csv(\"a.csv\"), not the files they import
+in turn, nor packages.  Relative paths are from the
 buffer's folder, absolute ones from its project's root.  FILES is a
 table from `typst-overlay--prelude-table' keeping each file's hash."
   (let ((start 0) hashes)
-    (while (string-match typst-overlay--import-regexp text start)
+    (while (string-match typst-overlay--path-regexp text start)
       (setq start (match-end 0))
-      (let ((path (match-string 1 text)))
+      (let ((path (or (match-string 1 text) (match-string 2 text)))
+            (import (match-beginning 1)))
         (unless (string-prefix-p "@" path)
           (let ((file (if (string-prefix-p "/" path)
                           (expand-file-name
@@ -1034,7 +1095,11 @@ table from `typst-overlay--prelude-table' keeping each file's hash."
                                         files)))
                         (expand-file-name path (typst-overlay--buffer-dir)))))
             (push (or (gethash file files)
-                      (puthash file (typst-overlay--file-hash file) files))
+                      (puthash file
+                               (if import
+                                   (typst-overlay--file-hash file)
+                                 (typst-overlay--file-stamp file))
+                               files))
                   hashes)))))
     (if hashes
         (md5 (apply #'concat (nreverse hashes)))
@@ -1048,6 +1113,15 @@ table from `typst-overlay--prelude-table' keeping each file's hash."
         (insert-file-contents-literally file)
         (md5 (current-buffer)))
     "none"))
+
+(defun typst-overlay--file-stamp (file)
+  "Return the size and time of change of FILE as a string, or \"none\".
+Images and data may be too large to read at every refresh."
+  (let ((attributes (file-attributes file)))
+    (if attributes
+        (format "%s %s" (file-attribute-size attributes)
+                (float-time (file-attribute-modification-time attributes)))
+      "none")))
 
 (defun typst-overlay--buffer-dir ()
   "Return the folder of the buffer's file, or for buffers without one, its own.
@@ -1119,9 +1193,18 @@ would be drawn next to every display equation, and those for tables."
         (and (string-match "\\`[ \t\n]*#set[ \t\n]+math\\.\\([[:alnum:]_-]+\\)" text)
              (not (equal (match-string 1 text) "equation"))))))
 
+(defvar typst-overlay--undrawable (make-hash-table :test #'equal)
+  "Cache keys of the tables that could not be drawn, with value t.
+Much in a table may only work in the whole document, such as an
+acronym defined by a call before it, so an error would often not be
+the user's.  The source is shown instead, with the equations in it
+rendered, which show their own errors.  Emptied by a forced
+`typst-overlay-refresh'.")
+
 (defun typst-overlay--snapshot (analysis)
   "Return the elements for ANALYSIS, in document order.
-Each render node becomes an element paired with its prelude code."
+Each render node becomes an element paired with its prelude code.  A
+table in `typst-overlay--undrawable' is replaced by what is in it."
   (let* ((code-nodes (typst-overlay-analysis-code-nodes analysis))
          (render-nodes (typst-overlay-analysis-render-nodes analysis))
          ;; Once, rather than for every render node.
@@ -1129,14 +1212,19 @@ Each render node becomes an element paired with its prelude code."
                                          code-nodes))
          (preludes (typst-overlay--prelude-table))
          elements)
-    (dolist (render-node render-nodes)
-      (let* ((prelude-nodes
-              (typst-overlay--collect-prelude-code-nodes
-               render-node prelude-code-nodes))
-             (element
-              (typst-overlay--make-element
-               render-node prelude-nodes preludes)))
-        (push element elements)))
+    (cl-labels ((add (render-node)
+                  (let ((element (typst-overlay--make-element
+                                  render-node
+                                  (typst-overlay--collect-prelude-code-nodes
+                                   render-node prelude-code-nodes)
+                                  preludes)))
+                    (if (and (typst-overlay-element-table element)
+                             (gethash (typst-overlay-element-cache-key element)
+                                      typst-overlay--undrawable))
+                        (mapc #'add (funcall (typst-overlay-render-node-inner
+                                              render-node)))
+                      (push element elements)))))
+      (mapc #'add render-nodes))
     (nreverse elements)))
 
 ;; reconcile
@@ -1458,12 +1546,40 @@ or those cached before this was written to the SVG, are centered."
         (max 0 (min 100 (round (* 100 (/ (- height depth) height))))))
     'center))
 
+(declare-function image-size "image.c" (spec &optional pixels frame))
+
+(defun typst-overlay--too-large-p (image)
+  "Return non-nil if Emacs does not draw IMAGE as it is too large.
+See `max-image-size'.  Emacs draws an empty box of 30 by 30 pixels
+instead.  Only tall images are checked, as it takes drawing them."
+  (let ((height (car-safe (plist-get (cdr image) :height))))
+    (and (numberp height)
+         (> height 100)
+         (display-graphic-p)
+         (equal (image-size image t) '(30 . 30)))))
+
 (defun typst-overlay--show-image (record artifact)
-  "Show ARTIFACT, RECORD's image, on its overlay."
+  "Show ARTIFACT, RECORD's image, on its overlay.
+A table too large for Emacs to draw is given up instead."
   (let* ((svg-path (typst-overlay-artifact-svg-path artifact))
-         (image (typst-overlay--create-image (typst-overlay--read-svg svg-path)))
-         (overlay (typst-overlay-record-overlay record)))
+         (image (typst-overlay--create-image (typst-overlay--read-svg svg-path))))
     (typst-overlay--mark-used svg-path)
+    (if (and (typst-overlay-element-table (typst-overlay-record-element record))
+             (typst-overlay--too-large-p image))
+        (typst-overlay--give-up-table record)
+      (typst-overlay--put-image record image))))
+
+(defun typst-overlay--give-up-table (record)
+  "Show the source of RECORD's table, as it cannot be drawn.
+The next refresh, which has to follow, renders what is in it."
+  (puthash (typst-overlay-element-cache-key (typst-overlay-record-element record))
+           t typst-overlay--undrawable)
+  (setf (typst-overlay-record-state record) 'failed)
+  (delete-overlay (typst-overlay-record-overlay record)))
+
+(defun typst-overlay--put-image (record image)
+  "Show IMAGE on RECORD's overlay."
+  (let ((overlay (typst-overlay-record-overlay record)))
     (setf (typst-overlay-record-state record) 'visible)
     (overlay-put overlay 'display image)
     (overlay-put overlay 'face 'typst-overlay-equation)
@@ -1563,28 +1679,58 @@ Each image keeps its SVG data, so nothing is read or compiled."
           "    place(link(\"typst-overlay-depth:\" + str(depth.pt()), box()))\n"
           "  }\n"
           "}\n"
-          ;; There is no page to fill, so columns and rows that share
-          ;; the space left, as in 1fr, would be empty.  They fit their
-          ;; content instead, and a table wider than the text of an A4
-          ;; page is wrapped to that.
+          ;; Emacs draws black in the color of the text in the buffer.
+          ;; That suits text and lines, but not fills, as white text on
+          ;; black would be white on white in a dark theme.  Almost
+          ;; black, #010101, stays as it is.  As rgb, as Emacs draws
+          ;; colors in other spaces, such as oklab, black.
+          "#let typst-overlay-fill(fill) = {\n"
+          "  if type(fill) != color { fill }\n"
+          "  else if rgb(fill) == rgb(\"#000000\") { rgb(\"#010101\") }\n"
+          "  else { rgb(fill) }\n"
+          "}\n"
+          "#let typst-overlay-fill-cell(it) = {\n"
+          "  let args = it.fields()\n"
+          "  let _ = args.remove(\"label\", default: none)\n"
+          "  if it.func() == table.cell and \"fill\" in args {\n"
+          "    let body = args.remove(\"body\")\n"
+          "    table.cell(..args, fill: typst-overlay-fill(args.fill), body)\n"
+          "  } else if it.func() in (table.header, table.footer) {\n"
+          "    let children = args.remove(\"children\")\n"
+          "    (it.func())(..args, ..children.map(typst-overlay-fill-cell))\n"
+          "  } else { it }\n"
+          "}\n"
+          ;; There is no page to fill, so columns and rows that take a
+          ;; part of it, as in 1fr and 50%, fit their content instead.
+          ;; The table is laid out as if on an A4 page, whose text is 16
+          ;; cm wide, and cut to its own width.  Its label tells that
+          ;; its arguments were changed.
           "#let typst-overlay-table(it) = {\n"
-          "  let fit(size) = if type(size) == fraction { auto } else { size }\n"
-          "  let (children, ..fields) = it.fields()\n"
-          "  let fitted = fields\n"
-          "  for name in (\"columns\", \"rows\", \"column-gutter\", \"row-gutter\") {\n"
-          "    let sizes = fields.at(name, default: none)\n"
-          "    if type(sizes) == array { fitted.insert(name, sizes.map(fit)) }\n"
-          "  }\n"
-          "  if fitted != fields {\n"
-          "    let _ = fitted.remove(\"label\", default: none)\n"
-          "    table(..fitted, ..children)\n"
+          "  if it.at(\"label\", default: none) == <typst-overlay-table> {\n"
+          "    layout(size => if size.width <= 16cm { it } else {\n"
+          "      let width = if sys.version < version(0, 12, 0) { measure(it).width }\n"
+          "        else { measure(width: 16cm, it).width }\n"
+          "      box(width: calc.min(16cm, width), block(width: 16cm, it))\n"
+          "    })\n"
           "  } else {\n"
-          "    context if measure(it).width > 16cm { block(width: 16cm, it) } else { it }\n"
+          "    let (children, ..args) = it.fields()\n"
+          "    let _ = args.remove(\"label\", default: none)\n"
+          ;; A length such as 2cm is given as 0% + 2cm.
+          "    let fit(size) = if type(size) in (fraction, ratio) { auto }\n"
+          "      else if type(size) == relative and size.ratio != 0% { auto }\n"
+          "      else { size }\n"
+          "    for name in (\"columns\", \"rows\", \"column-gutter\", \"row-gutter\") {\n"
+          "      let sizes = args.at(name, default: none)\n"
+          "      if type(sizes) == array { args.insert(name, sizes.map(fit)) }\n"
+          "    }\n"
+          "    let fill = args.at(\"fill\", default: none)\n"
+          "    args.fill = if type(fill) == function { (x, y) => typst-overlay-fill(fill(x, y)) }\n"
+          "      else if type(fill) == array { fill.map(typst-overlay-fill) }\n"
+          "      else { typst-overlay-fill(fill) }\n"
+          "    [#table(..args, ..children.map(typst-overlay-fill-cell)) <typst-overlay-table>]\n"
           "  }\n"
           "}\n"
-          ;; Black becomes the color of the text in the buffer, which
-          ;; may be light too, so on a light fill text is almost black,
-          ;; #010101, which stays as it is.
+          ;; Likewise, text on a light fill is almost black.
           "#let typst-overlay-cell(it) = {\n"
           "  if type(it.fill) == color {\n"
           "    let (lightness, .., alpha) = oklab(it.fill).components()\n"
@@ -1596,8 +1742,17 @@ Each image keeps its SVG data, so nothing is read or compiled."
           "#let typst-overlay-references(body) = {\n"
           "  show ref: it => [\\@#str(it.target)]\n"
           "  show cite: it => [\\@#str(it.key)]\n"
+          "  show footnote.entry: it => block(width: 16cm, it)\n"
           "  show link: it => if type(it.dest) == label { it.body } else { it }\n"
           "  body\n"
+          "}\n"
+          ;; Here, so that no name in the document hides what they use.
+          "#let typst-overlay-drawing(body) = pad(y: 4pt, body)\n"
+          ;; Number each job as if compiled on its own.
+          "#let typst-overlay-start = {\n"
+          "  counter(math.equation).update(0)\n"
+          "  counter(footnote).update(0)\n"
+          "  for kind in (image, table, raw) { counter(figure.where(kind: kind)).update(0) }\n"
           "}\n")
   "Typst source that starts every batch.")
 
@@ -1652,8 +1807,7 @@ above and below for labels at its edge, or they would be cut off."
            "#show table.cell: typst-overlay-cell\n"
            "#show: typst-overlay-references\n"))
      prelude
-     ;; Number each equation as if compiled on its own.
-     "#counter(math.equation).update(0)\n"
+     "#typst-overlay-start\n"
      ;; On the same lines as the equation, so line
      ;; numbers in its errors still point at it.
      "#let typst-overlay-math = ["
@@ -1661,7 +1815,7 @@ above and below for labels at its edge, or they would be cut off."
      (and drawing (not (string-prefix-p "#" text)) "#")
      text "]\n"
      (if drawing
-         "#pad(y: 4pt, typst-overlay-math)\n"
+         "#typst-overlay-drawing(typst-overlay-math)\n"
        (concat "#typst-overlay-math\n"
                "#typst-overlay-depth(typst-overlay-math)\n"))
      "]\n")))
@@ -1717,20 +1871,15 @@ above DIR in their project, as in #import \"../defs.typ\"."
         root
       dir)))
 
-(defconst typst-overlay--path-regexp
-  (concat typst-overlay--import-regexp
-          "\\|\\_<image([ \t\n]*\"\\([^\"]*\\)\"")
-  "Regexp matching code that reads a file.
-Its first group is the path of an import, and its second of an image.")
-
 (defun typst-overlay--root-paths (prelude dir root)
   "Return PRELUDE, or other code, with paths from DIR made absolute in ROOT.
 Typst reads the source from stdin as if it were a file in ROOT, so a
 relative path in #import \"defs.typ\" would be looked up in ROOT, not
 in DIR next to the buffer's file.  Written from ROOT, as in
 #import \"/sub/defs.typ\", it is found wherever DIR is.  Paths of
-#import, #include and image(...) are rewritten; package and absolute paths are
-left alone, as are those outside ROOT, which typst then reports."
+#import, #include, image(...) and such are rewritten; package and
+absolute paths are left alone, as are those outside ROOT, which typst
+then reports."
   (if (string= dir root)
       prelude
     (with-temp-buffer
@@ -1961,7 +2110,8 @@ whose SESSION is outdated, are ignored."
   (when (= session typst-overlay--session)
     (cl-decf typst-overlay--active-compiles)
     (typst-overlay--warn-unknown-fonts output)
-    (let* ((pages (typst-overlay--batch-pages dir))
+    (let* ((given-up (hash-table-count typst-overlay--undrawable))
+           (pages (typst-overlay--batch-pages dir))
            (errors (and (not ok) (typst-overlay--compile-errors output)))
            (location (car errors))
            failed)
@@ -1994,9 +2144,11 @@ whose SESSION is outdated, are ignored."
         (typst-overlay--finish-job
          (car jobs) artifact-cache
          (or (typst-overlay--job-error errors (car lines))
-             (typst-overlay--compile-error-summary output))))))
-    (typst-overlay--drain-compile-queue)
-    (typst-overlay--flymake-report)))
+             (typst-overlay--compile-error-summary output)))))
+      (typst-overlay--drain-compile-queue)
+      (if (> (hash-table-count typst-overlay--undrawable) given-up)
+          (typst-overlay-refresh)
+        (typst-overlay--flymake-report)))))
 
 (defvar typst-overlay--warned-fonts nil
   "Fonts already warned about by `typst-overlay--warn-unknown-fonts'.")
@@ -2041,6 +2193,9 @@ the next refresh."
          ((not (typst-overlay--text-unchanged-p record))
           (delete-overlay (typst-overlay-record-overlay record)))
          (artifact (typst-overlay--show-image record artifact))
+         ((and (null state)
+               (typst-overlay-element-table (typst-overlay-record-element record)))
+          (typst-overlay--give-up-table record))
          (t (typst-overlay--show-error record error state)))))))
 
 (defun typst-overlay--name-char-p (char)
@@ -2306,19 +2461,24 @@ source is shown until they are compiled."
   (when force
     (setq typst-overlay--typst-version-line nil)
     (typst-overlay--teardown)
+    (clrhash typst-overlay--undrawable)
     ;; Empty, rather than read from the cache folder, so that no image
     ;; is reused.
     (setq typst-overlay--artifact-cache (typst-overlay--make-artifact-cache)))
   (typst-overlay--ensure-runtime)
   ;; The whole buffer, even when narrowed, or every equation outside
   ;; the narrowing would lose its overlay.
-  (save-restriction
-    (widen)
-    (let ((analysis (funcall typst-overlay--analyzer)))
-      (typst-overlay--reconcile
-       (typst-overlay--snapshot analysis)
-       typst-overlay--artifact-cache
-       (typst-overlay-analysis-unfinished analysis))))
+  (let ((given-up (hash-table-count typst-overlay--undrawable)))
+    (save-restriction
+      (widen)
+      (let ((analysis (funcall typst-overlay--analyzer)))
+        (typst-overlay--reconcile
+         (typst-overlay--snapshot analysis)
+         typst-overlay--artifact-cache
+         (typst-overlay-analysis-unfinished analysis))))
+    ;; A table in the cache may be too large to draw.
+    (when (> (hash-table-count typst-overlay--undrawable) given-up)
+      (typst-overlay-refresh)))
   (typst-overlay--flymake-report)
   t)
 

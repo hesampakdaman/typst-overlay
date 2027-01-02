@@ -24,6 +24,8 @@ The point of this shape is that typing anywhere in a large document costs one tr
 
 Below, "equation" stands for anything that is rendered. A drawing, such as a CeTZ or Fletcher call, differs from one only in how the analyzer finds it and in the block it is compiled in (=typst-overlay--job-block=), which has Typst's default text edges and room for labels. A table counts as a drawing. There is no page for its =1fr= columns to fill, so they fit their content instead (=typst-overlay-table= in =typst-overlay--source-header=), and =@references=, whose targets are elsewhere in the document, are drawn as written.
 
+Much else in a table may only work in the whole document, so one that fails, or is too large for Emacs to draw, shows no error. Its cache key goes in =typst-overlay--undrawable=, and the refresh that follows renders what is in it instead: the =inner= nodes of its render node.
+
 ** Code map
 Everything lives in =typst-overlay.el=, divided by =;; heading= comments, in pipeline order. The sections below follow them.
 
@@ -46,7 +48,7 @@ Text that is being typed cannot be repaired like that. An equation without its c
 *** =;; snapshot=
 =typst-overlay--snapshot= pairs each render node with its prelude (=typst-overlay--collect-prelude-code-nodes=: the =#let=, =#import=, =#set math= and, except for equations, =#set table= code before it, in scope, without the =#let= code it does not use) and builds a =typst-overlay-element=. Names are looked up as plain substrings, which can keep a definition too many but never miss one.
 
-The cache key (=typst-overlay--make-element=) identifies the element's image. It hashes the equation text, its prelude, the contents of the files that prelude imports, =typst-overlay-extra-prelude=, the font options, the version of typst (=typst-overlay--typst-version=) and =typst-overlay--render-version=, which stands for typst-overlay's own way of compiling. Two equations with the same key render to the same image, wherever and in whichever buffer they are.
+The cache key (=typst-overlay--make-element=) identifies the element's image. It hashes the equation text, its prelude, the files that the prelude or a drawing names (the contents of imports, and the size and time of change of images and data), =typst-overlay-extra-prelude=, the font options, the version of typst (=typst-overlay--typst-version=) and =typst-overlay--render-version=, which stands for typst-overlay's own way of compiling. Two equations with the same key render to the same image, wherever and in whichever buffer they are.
 
 *** =;; reconcile=
 A =typst-overlay-record= is one equation in the buffer: its element, its state (=unstarted=, =compiling=, =visible=, =failed=) and its overlay. It gets the overlay when it is made, before there is anything to show, and keeps it until the equation changes. Emacs moves overlays with the text, so the overlay is the record's identity: there is no table of positions to keep up to date.
