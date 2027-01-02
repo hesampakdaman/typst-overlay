@@ -84,10 +84,10 @@ Code for every buffer, such as =#set= and =#show= rules, goes in =typst-overlay-
 :END:
 Drawings made with [[https://typst.app/universe/package/cetz][CeTZ]] (=canvas=) and [[https://typst.app/universe/package/fletcher][Fletcher]] (=diagram=) are rendered like equations in Typst buffers. There is nothing to set up: they are recognized by the document's imports, such as =#import "@preview/cetz:0.4.2": canvas= or =#import "@preview/fletcher:0.5.8" as fletcher=.
 
-A drawing is one image, so the equations in it get none of their own, and point anywhere inside it shows its source. Some drawings are not drawn:
+A drawing is one image, so the equations in it get none of their own, and point anywhere inside it shows its source. One passed to a function, as in =#figure(diagram(...), caption: [...])=, is drawn in place, with the code around it left as source. Some drawings are not drawn:
 - Those in the body of a function or loop, as for equations.
 - Those whose function does not come straight from the package, such as your own =#let fig(x) = ...=, or one imported from a file of yours that imports CeTZ.
-- Those within other code, as in =#figure(diagram(...))=; equations in them are still rendered on their own. Written in a content block, as in =#align(center)[#diagram(...)]=, they are drawn.
+- Those elsewhere in code, as in =#let d = diagram(...)=.
 
 What to know about how they look:
 - Only the =#set= rules for math are applied, as for equations. Other rules, such as =#set text(...)=, go in =typst-overlay-extra-prelude=.

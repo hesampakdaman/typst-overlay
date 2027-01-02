@@ -369,12 +369,14 @@ are called after the imports in markup: \"cetz.canvas\" after
             (push (concat module "." function) names)))))
     names))
 
-(defun typst-overlay--drawing-p (code names)
-  "Return non-nil if the `code' node CODE is a call of one of NAMES.
+(defun typst-overlay--drawing-p (node names)
+  "Return non-nil if NODE, a `code' or `call' node, is a call of one of NAMES.
 A call with content after its arguments, as in #canvas(...)[...], is a
 call of the call before the content, so the name is that of the
 innermost."
-  (let ((node (treesit-node-child code 0 t))
+  (let ((node (if (equal (treesit-node-type node) "code")
+                  (treesit-node-child node 0 t)
+                node))
         (call nil))
     (while (and node (equal (treesit-node-type node) "call"))
       (setq call t
@@ -387,17 +389,19 @@ innermost."
 CAPTURES are those of `typst-overlay--query-nodes'.  Nodes at or after
 FIRST-ERROR, the first parse error, are skipped.
 
-They include every `math` node, and every `code` node, of which only
-calls that draw are considered, see `typst-overlay--drawing-names'.
-Both can appear in normal document content and inside `code` blocks.
-We only want those that are part of rendered content.
+They include every `math` node, and every `code` node and every call
+that is an argument, of which only calls that draw are considered, see
+`typst-overlay--drawing-names'.  All can appear in normal document
+content and inside `code` blocks.  We only want those that are part of
+rendered content.
 
 For each node, we walk up its parent chain:
 
 - If we encounter a `content` node first, we include it.
-- If we encounter a `code` node first, we exclude it, unless it is math
-  that is an argument of a call written in markup, as in `#table($x$)':
-  then there are only `call`, `group` and `tagged` nodes in between.
+- If we encounter a `code` node first, we exclude it, unless it is an
+  argument of a call written in markup, as in `#table($x$)' and
+  `#figure(diagram($x$))': then there are only `call`, `group` and
+  `tagged` nodes in between.
 - If neither is found (unexpected/edge case), we include it by default.
 
 This effectively selects what belongs to the document body rather than
@@ -424,17 +428,19 @@ outermost one."
     (dolist (cap (seq-filter (lambda (cap)
                                (or (eq (car cap) 'math)
                                    (and names
-                                        (eq (car cap) 'code)
+                                        (memq (car cap) '(code argument))
                                         (typst-overlay--drawing-p (cdr cap) names))))
                              captures))
       (let* ((node (cdr cap))
              (node-beg (treesit-node-start node))
              (parent (treesit-node-parent node))
-             (argument (eq (car cap) 'math))
+             (argument (not (eq (car cap) 'code)))
              (include nil)
              (done nil))
         (when (and (>= node-beg outer-end)
-                   (setq outer-end (treesit-node-end node))
+                   ;; Math in an argument that is left out may be drawn.
+                   (or (eq (car cap) 'argument)
+                       (setq outer-end (treesit-node-end node)))
                    (or (null first-error) (< node-beg first-error)))
           ;; Walk up to decide whether this node lives in `content`
           ;; or is an argument (include), or is in other `code` (exclude).
@@ -456,6 +462,7 @@ outermost one."
                                       (and (< (car binder) node-beg)
                                            (<= (treesit-node-end node) (cdr binder))))
                                     binders)))
+            (setq outer-end (treesit-node-end node))
             (push (typst-overlay--make-render-node node) result)))))
     (nreverse result)))
 
@@ -473,11 +480,13 @@ outermost one."
 
 (defun typst-overlay--query-nodes (root)
   "Return the nodes under ROOT that matter, as query captures.
-Those are its `code', `math', `import' and `binder' nodes.
+Those are its `code', `math' and `import' nodes, and these two:
+An argument is a call passed to another, as in `f(g(x))' or `f(a: g(x))'.
 A binder binds variables for the code in its body: a function, written
 as `x => ...' or `#let f(x) = ...', or a `for' or `while' loop.  All
 are found in one pass, as each query walks the whole tree."
   (treesit-query-capture root '((code) @code (math) @math (import) @import
+                                (group (call) @argument) (tagged (call) @argument)
                                 (lambda) @binder (for) @binder (while) @binder
                                 (let pattern: (call)) @binder)))
 
@@ -1492,7 +1501,8 @@ Equations are measured by their ink, but a drawing lays out its labels
 by Typst's default text edges, as in the document.  Typst lets inline
 equations reach beyond those, by up to 0.455em, so a drawing gets room
 above and below for labels at its edge, or they would be cut off."
-  (let ((drawing (string-prefix-p "#" (typst-overlay-element-text element))))
+  (let* ((text (typst-overlay-element-text element))
+         (drawing (not (string-prefix-p "$" text))))
     (concat
      "#[\n"
      (and drawing
@@ -1502,7 +1512,10 @@ above and below for labels at its edge, or they would be cut off."
      "#counter(math.equation).update(0)\n"
      ;; On the same lines as the equation, so line
      ;; numbers in its errors still point at it.
-     "#let typst-overlay-math = [" (typst-overlay-element-text element) "]\n"
+     "#let typst-overlay-math = ["
+     ;; An argument, as in #figure(diagram(...)), is written without a #.
+     (and drawing (not (string-prefix-p "#" text)) "#")
+     text "]\n"
      (if drawing
          "#pad(y: 4pt, typst-overlay-math)\n"
        (concat "#typst-overlay-math\n"
