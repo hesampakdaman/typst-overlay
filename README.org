@@ -22,14 +22,15 @@ typst-overlay is on [[https://melpa.org/#/typst-overlay][MELPA]]. With MELPA in 
   (use-package typst-overlay
     :ensure t
     ;; Neither is on by default: typst-overlay-mode renders equations,
-    ;; and flymake-mode lists those that fail to compile
-    :hook ((typst-ts-mode . typst-overlay-mode)
-           (typst-ts-mode . flymake-mode))
+    ;; and flymake-mode lists those that fail to compile.
+    ;; Leave out org-mode if your org files have LaTeX math.
+    :hook (((typst-ts-mode org-mode) . typst-overlay-mode)
+           ((typst-ts-mode org-mode) . flymake-mode))
     :custom
     ;; Report errors in Typst buffers too, not only in org buffers
     (typst-overlay-use-flymake t))
 #+end_src
-To render math in org buffers too, add =(org-mode . typst-overlay-mode)= and =(org-mode . flymake-mode)= to =:hook=. The other options are listed under [[#configuration][Configuration]].
+The other options are listed under [[#configuration][Configuration]].
 
 ** Usage
 Enable the minor mode with =M-x typst-overlay-mode=, or with a hook as above, and the buffer's equations are rendered. An equation you edit is rendered again once you stop typing for =typst-overlay-idle-refresh-delay= seconds. To refresh only when you ask, set that option to =nil= and run =M-x typst-overlay-refresh=, or add =typst-overlay-save-refresh= to =after-save-hook= to refresh on save. With a prefix argument, =C-u M-x typst-overlay-refresh= compiles every equation in the buffer again, without the cached images: this retries equations that failed for a reason outside the buffer, such as a package that could not be downloaded while offline, and redraws them after installing a font or upgrading typst.
@@ -149,11 +150,14 @@ For example, with =use-package=:
 #+begin_src emacs-lisp
   (use-package typst-overlay
     :custom
-    (typst-overlay-scale 1.2)
-    ;; Render edits only on M-x typst-overlay-refresh
-    (typst-overlay-idle-refresh-delay nil)
-    (typst-overlay-font-paths '("~/fonts/fira-math/"))
-    (typst-overlay-extra-prelude "#show math.equation: set text(font: \"Fira Math\")"))
+    ;; Equations slightly larger than the text
+    (typst-overlay-scale 1.1)
+    ;; Keep unused images for longer
+    (typst-overlay-cache-max-age 90)
+    ;; Let typst find the fonts in this folder
+    (typst-overlay-font-paths '("~/fonts/math/"))
+    ;; Define a name for the math in every buffer
+    (typst-overlay-extra-prelude "#let argmax = math.op(\"arg max\", limits: true)"))
 #+end_src
 
 ** Fonts
