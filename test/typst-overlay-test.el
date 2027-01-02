@@ -273,6 +273,37 @@ The last two are what is found without and with
     ("in a comment" "// #import \"@preview/cetz:0.0.1\": canvas\n#canvas($x$)" ("$x$")))
   "Import cases: (NAME INPUT EXPECTED).")
 
+(defconst typst-overlay-test--drawing-let-cases
+  '(("a function" "#let fig(r) = cetz.canvas($#r$)\n#fig(1) and #fig(2)" ("#fig(1)" "#fig(2)"))
+    ("a drawing" "#let d = diagram($x$)\n#d and $y$" ("#d" "$y$"))
+    ("another name" "#let canvas = cetz.canvas\n#canvas($x$)" ("#canvas($x$)"))
+    ("some arguments set" "#let dia = diagram.with(debug: 1)\n#dia($x$)" ("#dia($x$)"))
+    ("through others" "#let a(x) = diagram(x)\n#let b = a\n#let c = b($x$)\n#c" ("#c"))
+    ("as arguments" "#let fig(r) = diagram(r)\n#let d = fig(1)\n#figure(fig(2), caption: [$c$])\n#f(d, body: d)"
+     ("fig(2)" "$c$" "d" "d"))
+    ("in its block" "#box[#let d = diagram($x$)\n#d]" ("#d"))
+    ;; Not drawn
+    ("not directly a drawing"
+     "#let a(x) = [#diagram(x)]\n#let b(x) = box(diagram(x))\n#let c(x) = { diagram(x) }\n#a($x$) #b($y$) #c($z$)"
+     ("$x$" "$y$" "$z$"))
+    ("the function itself" "#let fig(r) = diagram(r)\n#fig and #f(fig)" ())
+    ("a drawing's field" "#let d = diagram($x$)\n#d.body" ())
+    ("outside its block" "#box[#let fig(r) = diagram(r)]\n#fig($x$)" ("$x$"))
+    ("before it" "#fig($x$)\n#let fig(r) = diagram(r)" ("$x$"))
+    ("defined again" "#let fig(r) = diagram(r)\n#fig($x$)\n#let fig(r) = [#r]\n#fig($y$)"
+     ("#fig($x$)" "$y$"))
+    ("hidden in a block" "#let fig(r) = diagram(r)\n#box[#let fig(r) = [#r]\n#fig($x$)]\n#fig($y$)"
+     ("$x$" "#fig($y$)"))
+    ("the package's name taken" "#let diagram(x) = [#x]\n#diagram($x$)" ("$x$"))
+    ("in code" "#{ let fig(r) = diagram(r) }\n#fig($x$)" ("$x$"))
+    ("as a parameter" "#let d = diagram($x$)\n#let f(d) = d\n#let g(diagram: 1) = diagram(2)\n#f($y$) #g($z$)"
+     ("$y$" "$z$"))
+    ("imported in a block" "#box[#import \"@preview/cetz:0.0.1\": canvas\n#canvas($x$)]\n#canvas($y$)"
+     ("#canvas($x$)" "$y$"))
+    ("as names of arguments" "#let d = diagram($x$)\n#let f(d) = [#d]\n#f(d: $y$)" ("$y$")))
+  "Cases of names defined with #let: (NAME INPUT EXPECTED).
+`typst-overlay-test--drawing-imports' comes before INPUT.")
+
 (ert-deftest typst-overlay-test-drawing-detection ()
   "Calls of functions from packages that draw are drawn, in Typst buffers only."
   (skip-unless (treesit-language-available-p 'typst))
@@ -283,6 +314,10 @@ The last two are what is found without and with
        (,name ,(concat typst-overlay-test--drawing-imports input) ,with))))
   (typst-overlay-test--run-cases #'typst-overlay-test--setup-typst
                                  typst-overlay-test--drawing-import-cases)
+  (pcase-dolist (`(,name ,input ,expected) typst-overlay-test--drawing-let-cases)
+    (typst-overlay-test--run-cases
+     #'typst-overlay-test--setup-typst
+     `((,name ,(concat typst-overlay-test--drawing-imports input) ,expected))))
   (typst-overlay-test--run-cases
    #'typst-overlay-test--setup-org
    '(("org" "#+begin_export typst\n#import \"@preview/fletcher:0.0.1\": diagram\n#+end_export\n\n#diagram($x$)"
@@ -1376,6 +1411,18 @@ A failure shows what had been typed when other equations changed."
     ("text before it unfinished: kept"
      "$a$ X\n\n#diagram($x$) and $b$" ((replace "X" "#f("))
      () ("$a$" "#diagram($x$)" "$b$"))
+    ("own function edited: only its drawing is compiled"
+     "#let fig(r) = diagram(r, 1)\n$a$ and #fig($x$)" ((replace "r, 1" "r, 2"))
+     ("#fig($x$)") ("$a$" "#fig($x$)"))
+    ("own function no longer draws: its math is drawn instead"
+     "#let fig(r) = diagram(r)\n$a$ and #fig($x$)" ((replace "= diagram" "= box"))
+     ("$x$") ("$a$" "$x$"))
+    ("name becoming a longer one: gone"
+     "#let d = diagram($x$)\n$a$ and #d Z" ((replace " Z" "iagram( Z"))
+     () ("$a$"))
+    ("argument becoming a longer name: gone"
+     "#let d = diagram($x$)\n$a$ and #figure(d) Z" ((replace ") Z" "ot( Z"))
+     () ("$a$"))
     ;; Imports are in every prelude, so all is compiled again.
     ("import edited: its math is drawn instead"
      "$a$ and #diagram($x$)" ((replace ": diagram" ": node"))
@@ -2271,6 +2318,12 @@ Text $x$ and #diagram($ A -> B $)."
 #figure(diagram($ A -> B $), caption: [From $A$])"
      (2)
      (("diagram($ A -> B $)" . display) ("$A$" . inline)))
+    ("own names"
+     "#import \"@preview/fletcher:0.0.1\": diagram\n
+#let fig(x) = diagram($#x -> B$)\n#let d = fig($C$)\n
+#fig($A$) and #figure(d)"
+     (2)
+     (("#fig($A$)" . display) ("d" . display)))
     ("broken equation in a drawing: it fails alone"
      "#import \"@preview/fletcher:0.0.1\": diagram\n
 Text $x$ and #diagram($nope$)."

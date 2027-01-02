@@ -271,6 +271,19 @@ SCOPE is the tree-sitter `content' node NODE is in, if any."
      :scope (and scope (cons (treesit-node-start scope)
                              (treesit-node-end scope))))))
 
+(defun typst-overlay--enclosing-code (node)
+  "Return the `code' node or content block that NODE is in, or nil.
+The body of a section is a `content' node too, but a heading opens no
+scope in Typst, so only `content' written as `[...]' counts."
+  (let ((parent (treesit-node-parent node)))
+    (while (and parent
+                (not (pcase (treesit-node-type parent)
+                       ("code" t)
+                       ("content" (eq (char-after (treesit-node-start parent))
+                                      ?\[)))))
+      (setq parent (treesit-node-parent parent)))
+    parent))
+
 (defun typst-overlay--collect-code-nodes (captures)
   "Collect code nodes that sit in markup, in document order.
 CAPTURES are those of `typst-overlay--query-nodes'.
@@ -280,27 +293,17 @@ nested in other code, such as `#x' in `#let f(x) = $#x$'.  We only
 want code written directly in markup: at top level, or in a content
 block like the `[...]' of `#enum.item[...]'.
 
-To enforce this, for each matched node we walk up its parent chain
-to the first `code` node or content block.  If it is a `code` node,
-this node is nested and skipped.  If it is a content block, that block
-is the node's scope: a `#let' there is only visible inside it.
-
-The body of a section is a `content` node too, but a heading opens no
-scope in Typst, so only `content` written as `[...]' counts.
+To enforce this, we look at the first `code` node or content block
+around each node.  If it is a `code` node, this node is nested and
+skipped.  If it is a content block, that block is the node's scope: a
+`#let' there is only visible inside it.
 
 Remaining nodes are converted to `typst-overlay-code-node's and
 returned in document order."
   (let (result)
     (dolist (cap (seq-filter (lambda (cap) (eq (car cap) 'code)) captures))
       (let* ((node (cdr cap))
-             (parent (treesit-node-parent node)))
-        ;; Walk up the parent chain to the enclosing `code` or `[...]'.
-        (while (and parent
-                    (not (pcase (treesit-node-type parent)
-                           ("code" t)
-                           ("content" (eq (char-after (treesit-node-start parent))
-                                          ?\[)))))
-          (setq parent (treesit-node-parent parent)))
+             (parent (typst-overlay--enclosing-code node)))
         (unless (and parent (string= (treesit-node-type parent) "code"))
           (push (typst-overlay--make-code-node node parent) result))))
     (nreverse result)))
@@ -326,62 +329,146 @@ returned in document order."
   '(("cetz" . "canvas") ("fletcher" . "diagram"))
   "Typst packages that draw: (PACKAGE . FUNCTION), FUNCTION being what draws.")
 
-(defun typst-overlay--drawing-names (captures)
-  "Return the names the buffer's imports give to functions that draw.
-Those are the functions of `typst-overlay--drawing-packages', as they
-are called after the imports in markup: \"cetz.canvas\" after
-#import \"@preview/cetz:0.4.2\", and \"canvas\" after
-#import \"@preview/cetz:0.4.2\": canvas.  CAPTURES are those of
-`typst-overlay--query-nodes'."
-  (let (modules names)
-    (pcase-dolist (`(,type . ,node) captures)
-      (when-let* (((eq type 'import))
-                  ((equal (treesit-node-type (treesit-node-parent node)) "code"))
-                  (source (treesit-node-child-by-field-name node "import"))
-                  (text (treesit-node-text source t))
-                  ;; (MODULE . FUNCTION), of a package or a module of one
-                  ;; imported before, as in #import cetz: canvas.
-                  (drawing (if (string-match "\\`\"@[^/]+/\\([^:]+\\):" text)
-                               (assoc (match-string 1 text)
-                                      typst-overlay--drawing-packages)
-                             (assoc text modules))))
-        (let ((function (cdr drawing))
-              (items (cdr (treesit-node-children node t)))
-              (module nil))
-          (if (null items)
-              (setq module (car drawing))
-            (dolist (item items)
-              (pcase (treesit-node-type item)
-                ("as" (setq module (treesit-node-text (treesit-node-child item 0 t) t)))
-                ("wildcard" (push function names))
-                ;; One of NAME, NAME as OTHER, and MODULE.NAME.
-                ("binding"
-                 (let* ((parts (treesit-node-children item t))
-                        (as (car (last parts))))
-                   (cond
-                    ((not (equal (treesit-node-text (car parts) t) function)))
-                    ((null (cdr parts)) (push function names))
-                    ((equal (treesit-node-type as) "as")
-                     (push (treesit-node-text (treesit-node-child as 0 t) t)
-                           names))))))))
-          (when module
-            (push (cons module function) modules)
-            (push (concat module "." function) names)))))
-    names))
+(defun typst-overlay--drawing-name-kind (name pos names)
+  "Return what NAME stands for at POS, as far as drawings go.
+That is `function' for a function that draws, `value' for a drawing,
+or nil.  NAMES is from `typst-overlay--drawing-names'."
+  (cl-loop for (other kind beg end) in names
+           when (and (< beg pos end) (equal other name))
+           return kind))
 
-(defun typst-overlay--drawing-p (node names)
-  "Return non-nil if NODE, a `code' or `call' node, is a call of one of NAMES.
-A call with content after its arguments, as in #canvas(...)[...], is a
-call of the call before the content, so the name is that of the
-innermost."
-  (let ((node (if (equal (treesit-node-type node) "code")
-                  (treesit-node-child node 0 t)
-                node))
+(defun typst-overlay--drawing-kind (node names)
+  "Return what the expression NODE gives, as far as drawings go.
+See `typst-overlay--drawing-name-kind', also for NAMES.  A call with
+content after its arguments, as in canvas(...)[...], is a call of the
+call before the content, so the name is that of the innermost."
+  (let ((pos (treesit-node-start node))
         (call nil))
     (while (and node (equal (treesit-node-type node) "call"))
       (setq call t
             node (treesit-node-child-by-field-name node "item")))
-    (and call node (member (treesit-node-text node t) names) t)))
+    (when (and node (member (treesit-node-type node) '("ident" "field")))
+      (let ((name (treesit-node-text node t)))
+        (cond
+         ((not call) (typst-overlay--drawing-name-kind name pos names))
+         ((eq (typst-overlay--drawing-name-kind name pos names) 'function)
+          'value)
+         ;; diagram.with(...) is the function with some arguments set.
+         ((and (string-suffix-p ".with" name)
+               (eq (typst-overlay--drawing-name-kind
+                    (string-remove-suffix ".with" name) pos names)
+                   'function))
+          'function))))))
+
+(defun typst-overlay--scope-end (node)
+  "Return where what the `code' node NODE defines is no longer visible.
+That is the end of the content block or code it is in, or of the buffer."
+  (let ((scope (typst-overlay--enclosing-code node)))
+    (if scope (treesit-node-end scope) (1+ (point-max)))))
+
+(defun typst-overlay--parameter-p (name pattern)
+  "Return non-nil if NAME is a parameter of PATTERN, as in fig(x, y: 1)."
+  (seq-some (lambda (parameter)
+              (equal name
+                     (treesit-node-text
+                      (or (treesit-node-child-by-field-name parameter "field")
+                          parameter)
+                      t)))
+            (treesit-node-children
+             (car (last (treesit-node-children pattern t))) t)))
+
+(defun typst-overlay--let-drawing (let names)
+  "Return (NAME . KIND) for the `let' node LET, or nil.
+NAME is what it defines, if that is a single name, and KIND what it
+stands for, see `typst-overlay--drawing-name-kind'.  NAMES are those
+defined before it."
+  (let* ((pattern (treesit-node-child-by-field-name let "pattern"))
+         (value (treesit-node-child-by-field-name let "value"))
+         (kind (and value (typst-overlay--drawing-kind value names))))
+    (pcase (treesit-node-type pattern)
+      ("ident" (cons (treesit-node-text pattern t) kind))
+      ;; #let fig(x) = diagram(...)
+      ("call" (cons (treesit-node-text
+                     (treesit-node-child-by-field-name pattern "item") t)
+                    (and (eq kind 'value)
+                         ;; In #let f(d) = d, the parameter is meant.
+                         (not (typst-overlay--parameter-p
+                               (car (split-string (treesit-node-text value t)
+                                                  "[^[:alnum:]_-]"))
+                               pattern))
+                         'function))))))
+
+(defun typst-overlay--drawing-names (captures)
+  "Return the names in the buffer that stand for drawings.
+Each is (NAME KIND BEG END), the last defined first: between BEG and
+END, NAME stands for KIND, see `typst-overlay--drawing-name-kind'.
+
+They start with the imports of `typst-overlay--drawing-packages', whose
+functions are named as they are called after them: \"cetz.canvas\" after
+#import \"@preview/cetz:0.4.2\", and \"canvas\" after
+#import \"@preview/cetz:0.4.2\": canvas.  Each #let that is directly
+a drawing, or a function of one, adds its name, as in
+#let fig(x) = canvas(...).  CAPTURES are those of
+`typst-overlay--query-nodes'."
+  (let (modules names)
+    (pcase-dolist (`(,type . ,node) captures)
+      (pcase type
+        ('import
+         (when-let* (((equal (treesit-node-type (treesit-node-parent node)) "code"))
+                     (source (treesit-node-child-by-field-name node "import"))
+                     (text (treesit-node-text source t))
+                     ;; (MODULE . FUNCTION), of a package or a module of one
+                     ;; imported before, as in #import cetz: canvas.
+                     (drawing (if (string-match "\\`\"@[^/]+/\\([^:]+\\):" text)
+                                  (assoc (match-string 1 text)
+                                         typst-overlay--drawing-packages)
+                                (assoc text modules))))
+           (let ((function (cdr drawing))
+                 (items (cdr (treesit-node-children node t)))
+                 (module nil))
+             (cl-flet ((add (name)
+                         (push (list name 'function (treesit-node-end node)
+                                     (typst-overlay--scope-end
+                                      (treesit-node-parent node)))
+                               names)))
+               (if (null items)
+                   (setq module (car drawing))
+                 (dolist (item items)
+                   (pcase (treesit-node-type item)
+                     ("as" (setq module
+                                 (treesit-node-text (treesit-node-child item 0 t) t)))
+                     ("wildcard" (add function))
+                     ;; One of NAME, NAME as OTHER, and MODULE.NAME.
+                     ("binding"
+                      (let* ((parts (treesit-node-children item t))
+                             (as (car (last parts))))
+                        (cond
+                         ((not (equal (treesit-node-text (car parts) t) function)))
+                         ((null (cdr parts)) (add function))
+                         ((equal (treesit-node-type as) "as")
+                          (add (treesit-node-text (treesit-node-child as 0 t) t)))))))))
+               (when module
+                 (push (cons module function) modules)
+                 (add (concat module "." function)))))))
+        ;; Without an import that draws, no #let can.
+        ((and 'code (guard names))
+         (when-let* ((let (treesit-node-child node 0 t))
+                     ((equal (treesit-node-type let) "let"))
+                     (drawing (typst-overlay--let-drawing let names))
+                     ;; Others matter only if they hide a drawing's name.
+                     ((or (cdr drawing) (assoc (car drawing) names))))
+           (push (list (car drawing) (cdr drawing) (treesit-node-end node)
+                       (typst-overlay--scope-end node))
+                 names)))))
+    names))
+
+(defun typst-overlay--drawing-p (node names)
+  "Return non-nil if NODE, a `code' node or an argument, is a drawing.
+NAMES is from `typst-overlay--drawing-names'."
+  (let ((node (if (equal (treesit-node-type node) "code")
+                  (treesit-node-child node 0 t)
+                node)))
+    (and node (eq (typst-overlay--drawing-kind node names) 'value))))
 
 (defun typst-overlay--collect-render-nodes (captures first-error)
   "Collect the math, and the calls to draw, that should be rendered.
@@ -389,11 +476,10 @@ innermost."
 CAPTURES are those of `typst-overlay--query-nodes'.  Nodes at or after
 FIRST-ERROR, the first parse error, are skipped.
 
-They include every `math` node, and every `code` node and every call
-that is an argument, of which only calls that draw are considered, see
-`typst-overlay--drawing-names'.  All can appear in normal document
-content and inside `code` blocks.  We only want those that are part of
-rendered content.
+They include every `math` node, and every `code` node and argument, of
+which only drawings are considered, see `typst-overlay--drawing-p'.  All
+can appear in normal document content and inside `code` blocks.  We only
+want those that are part of rendered content.
 
 For each node, we walk up its parent chain:
 
@@ -481,12 +567,13 @@ outermost one."
 (defun typst-overlay--query-nodes (root)
   "Return the nodes under ROOT that matter, as query captures.
 Those are its `code', `math' and `import' nodes, and these two:
-An argument is a call passed to another, as in `f(g(x))' or `f(a: g(x))'.
+An argument is a call or name passed to a function, as in `f(g(x), a: y)'.
 A binder binds variables for the code in its body: a function, written
 as `x => ...' or `#let f(x) = ...', or a `for' or `while' loop.  All
 are found in one pass, as each query walks the whole tree."
   (treesit-query-capture root '((code) @code (math) @math (import) @import
-                                (group (call) @argument) (tagged (call) @argument)
+                                (group [(call) (ident)] @argument)
+                                (tagged field: (_) [(call) (ident)] @argument)
                                 (lambda) @binder (for) @binder (while) @binder
                                 (let pattern: (call)) @binder)))
 
@@ -1892,12 +1979,23 @@ the next refresh."
          (artifact (typst-overlay--show-image record artifact))
          (t (typst-overlay--show-error record error state)))))))
 
+(defun typst-overlay--name-char-p (char)
+  "Return non-nil if CHAR, which may be nil, can be in a Typst name."
+  (and char (string-match-p "[[:alnum:]_-]" (char-to-string char))))
+
 (defun typst-overlay--text-unchanged-p (record)
   "Return non-nil if RECORD's overlay is still over its equation's text.
-It is not if the text was edited since, or if a refresh deleted the
-overlay because the equation is gone."
-  (let ((overlay (typst-overlay-record-overlay record)))
+It is not if the text was edited since, if a refresh deleted the
+overlay because the equation is gone, or if the name of a drawing is
+now part of a longer one, as when #d becomes #dot."
+  (let* ((overlay (typst-overlay-record-overlay record))
+         (beg (overlay-start overlay))
+         (end (overlay-end overlay)))
     (and (overlay-buffer overlay)
+         (not (or (and (typst-overlay--name-char-p (char-before end))
+                       (typst-overlay--name-char-p (char-after end)))
+                  (and (typst-overlay--name-char-p (char-after beg))
+                       (typst-overlay--name-char-p (char-before beg)))))
          (string= (buffer-substring-no-properties (overlay-start overlay)
                                                   (overlay-end overlay))
                   (typst-overlay-element-text
