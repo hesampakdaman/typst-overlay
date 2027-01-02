@@ -205,17 +205,33 @@ The case name is part of the compared value so failures show it."
     ("with a function in it" "#diagram(n => $#n$)" () ("#diagram(n => $#n$)"))
     ("broken equation in it" "#diagram($a$, $frac(1, 2$) and $b$"
      ("$a$" "$frac(1, 2$" "$b$") ("#diagram($a$, $frac(1, 2$)" "$b$"))
+    ("as an argument, beside math" "#figure(diagram($x$), caption: [$c$])"
+     ("$x$" "$c$") ("diagram($x$)" "$c$"))
+    ("as a named argument" "#f(body: cetz.canvas($x$))" ("$x$") ("cetz.canvas($x$)"))
+    ("as an argument of an argument" "#align(center, box(diagram($x$)[$y$]))"
+     ("$x$" "$y$") ("diagram($x$)[$y$]"))
+    ("in an array" "#f((diagram($x$), $y$))" ("$x$" "$y$") ("diagram($x$)" "$y$"))
+    ("as an argument of another drawing" "#diagram(diagram($x$))"
+     ("$x$") ("#diagram(diagram($x$))"))
+    ("broken equation in an argument" "#figure(diagram($frac(1, 2$)) and $b$"
+     ("$frac(1, 2$" "$b$") ("diagram($frac(1, 2$)" "$b$"))
     ("after a broken equation" "$frac(1, 2$ and #diagram($x$)"
      ("$frac(1, 2$" "$x$") ("$frac(1, 2$" "#diagram($x$)"))
     ;; Not drawn
     ("in math, which is drawn" "$ x #diagram($y$) $"
      ("$ x #diagram($y$) $") ("$ x #diagram($y$) $"))
     ("in math that is not drawn" "#let f = $x #[#diagram($y$)]$" () ())
-    ("as an argument: its math is" "#align(center, diagram($x$))" ("$x$") ("$x$"))
     ("other names" "#diagrams($x$) #canvas($y$) #f.diagram($z$)"
      ("$x$" "$y$" "$z$") ("$x$" "$y$" "$z$"))
     ("no call" "#diagram $x$" ("$x$") ("$x$"))
-    ("field of a call" "#diagram($x$).body" () ())
+    ("field of a call" "#diagram($x$).body #f(diagram($x$).body)" () ())
+    ("as an argument in math" "$ #box(diagram($x$)) $"
+     ("$ #box(diagram($x$)) $") ("$ #box(diagram($x$)) $"))
+    ("as an argument in a function" "#f(x => box(diagram($x$)))" () ())
+    ("as an argument in #let" "#let d = box(diagram($x$))" () ())
+    ("as an argument in #set" "#set page(header: diagram($x$))" () ())
+    ("as an argument in #set: its content is" "#set page(header: diagram([$x$]))" ("$x$") ("$x$"))
+    ("as an argument in code: its content is" "#{ box(diagram([$x$])) }" ("$x$") ("$x$"))
     ("bound by #let" "#let d = diagram($x$)" () ())
     ("in a function" "#let f(x) = [#diagram($x$)]" () ())
     ("in a show rule's function" "#show heading: it => [#diagram($x$)]" () ())
@@ -257,6 +273,37 @@ The last two are what is found without and with
     ("in a comment" "// #import \"@preview/cetz:0.0.1\": canvas\n#canvas($x$)" ("$x$")))
   "Import cases: (NAME INPUT EXPECTED).")
 
+(defconst typst-overlay-test--drawing-let-cases
+  '(("a function" "#let fig(r) = cetz.canvas($#r$)\n#fig(1) and #fig(2)" ("#fig(1)" "#fig(2)"))
+    ("a drawing" "#let d = diagram($x$)\n#d and $y$" ("#d" "$y$"))
+    ("another name" "#let canvas = cetz.canvas\n#canvas($x$)" ("#canvas($x$)"))
+    ("some arguments set" "#let dia = diagram.with(debug: 1)\n#dia($x$)" ("#dia($x$)"))
+    ("through others" "#let a(x) = diagram(x)\n#let b = a\n#let c = b($x$)\n#c" ("#c"))
+    ("as arguments" "#let fig(r) = diagram(r)\n#let d = fig(1)\n#figure(fig(2), caption: [$c$])\n#f(d, body: d)"
+     ("fig(2)" "$c$" "d" "d"))
+    ("in its block" "#box[#let d = diagram($x$)\n#d]" ("#d"))
+    ;; Not drawn
+    ("not directly a drawing"
+     "#let a(x) = [#diagram(x)]\n#let b(x) = box(diagram(x))\n#let c(x) = { diagram(x) }\n#a($x$) #b($y$) #c($z$)"
+     ("$x$" "$y$" "$z$"))
+    ("the function itself" "#let fig(r) = diagram(r)\n#fig and #f(fig)" ())
+    ("a drawing's field" "#let d = diagram($x$)\n#d.body" ())
+    ("outside its block" "#box[#let fig(r) = diagram(r)]\n#fig($x$)" ("$x$"))
+    ("before it" "#fig($x$)\n#let fig(r) = diagram(r)" ("$x$"))
+    ("defined again" "#let fig(r) = diagram(r)\n#fig($x$)\n#let fig(r) = [#r]\n#fig($y$)"
+     ("#fig($x$)" "$y$"))
+    ("hidden in a block" "#let fig(r) = diagram(r)\n#box[#let fig(r) = [#r]\n#fig($x$)]\n#fig($y$)"
+     ("$x$" "#fig($y$)"))
+    ("the package's name taken" "#let diagram(x) = [#x]\n#diagram($x$)" ("$x$"))
+    ("in code" "#{ let fig(r) = diagram(r) }\n#fig($x$)" ("$x$"))
+    ("as a parameter" "#let d = diagram($x$)\n#let f(d) = d\n#let g(diagram: 1) = diagram(2)\n#f($y$) #g($z$)"
+     ("$y$" "$z$"))
+    ("imported in a block" "#box[#import \"@preview/cetz:0.0.1\": canvas\n#canvas($x$)]\n#canvas($y$)"
+     ("#canvas($x$)" "$y$"))
+    ("as names of arguments" "#let d = diagram($x$)\n#let f(d) = [#d]\n#f(d: $y$)" ("$y$")))
+  "Cases of names defined with #let: (NAME INPUT EXPECTED).
+`typst-overlay-test--drawing-imports' comes before INPUT.")
+
 (ert-deftest typst-overlay-test-drawing-detection ()
   "Calls of functions from packages that draw are drawn, in Typst buffers only."
   (skip-unless (treesit-language-available-p 'typst))
@@ -267,6 +314,10 @@ The last two are what is found without and with
        (,name ,(concat typst-overlay-test--drawing-imports input) ,with))))
   (typst-overlay-test--run-cases #'typst-overlay-test--setup-typst
                                  typst-overlay-test--drawing-import-cases)
+  (pcase-dolist (`(,name ,input ,expected) typst-overlay-test--drawing-let-cases)
+    (typst-overlay-test--run-cases
+     #'typst-overlay-test--setup-typst
+     `((,name ,(concat typst-overlay-test--drawing-imports input) ,expected))))
   (typst-overlay-test--run-cases
    #'typst-overlay-test--setup-org
    '(("org" "#+begin_export typst\n#import \"@preview/fletcher:0.0.1\": diagram\n#+end_export\n\n#diagram($x$)"
@@ -576,9 +627,10 @@ Return its record.  EDIT is as in `typst-overlay-test--relocate-cases'."
 
 (ert-deftest typst-overlay-test-job-block-drawing ()
   "Only drawings get Typst's default text edges, and room for their labels."
-  (pcase-dolist (`(,text ,drawing) '(("$x$" nil) ("#diagram($x$)" t)))
+  (pcase-dolist (`(,text ,drawing) '(("$x$" nil) ("#diagram($x$)" t) ("diagram($x$)" t)))
     (let ((block (typst-overlay--job-block (typst-overlay-test--element 1 text)
                                            "#let k = 1\n")))
+      (should (string-search (if drawing "= [#diagram($x$)]" "= [$x$]") block))
       (should (eq drawing (string-prefix-p "#[\n#set text(top-edge: \"cap-height\""
                                            block)))
       (should (eq drawing (and (string-search "#pad(" block) t)))
@@ -1098,7 +1150,8 @@ See `typst-overlay-test--edit-cases'."
               (cond
                ((overlay-get overlay 'typst-overlay-error) (concat text " failed"))
                ((string-match "<!-- \\(.*\\) -->" data)
-                (if (equal (match-string 1 data) text)
+                ;; An argument is compiled with a # before it.
+                (if (member (match-string 1 data) (list text (concat "#" text)))
                     text
                   (format "%s showing %s" text (match-string 1 data)))))))
           (sort (seq-filter (lambda (overlay)
@@ -1337,6 +1390,12 @@ A failure shows what had been typed when other equations changed."
     ("definition edited: only the drawing using it is compiled"
      "#let k = 1\n\n$a$ and #diagram($k$)" ((replace "k = 1" "k = 2"))
      ("#diagram($k$)") ("$a$" "#diagram($k$)"))
+    ("as an argument, its caption edited: kept"
+     "#figure(diagram($x$), caption: [$c$ one])" ((replace "one" "two"))
+     () ("diagram($x$)" "$c$"))
+    ("as an argument, edited: only it is compiled"
+     "#figure(diagram($x$), caption: [$c$])" ((replace "$x$" "$y$"))
+     ("#diagram($y$)") ("diagram($y$)" "$c$"))
     ("definition in its block edited: only it is compiled"
      "$a$ #box[#let k = 1\n#diagram($k$)]" ((replace "k = 1" "k = 2"))
      ("#diagram($k$)") ("$a$" "#diagram($k$)"))
@@ -1352,6 +1411,18 @@ A failure shows what had been typed when other equations changed."
     ("text before it unfinished: kept"
      "$a$ X\n\n#diagram($x$) and $b$" ((replace "X" "#f("))
      () ("$a$" "#diagram($x$)" "$b$"))
+    ("own function edited: only its drawing is compiled"
+     "#let fig(r) = diagram(r, 1)\n$a$ and #fig($x$)" ((replace "r, 1" "r, 2"))
+     ("#fig($x$)") ("$a$" "#fig($x$)"))
+    ("own function no longer draws: its math is drawn instead"
+     "#let fig(r) = diagram(r)\n$a$ and #fig($x$)" ((replace "= diagram" "= box"))
+     ("$x$") ("$a$" "$x$"))
+    ("name becoming a longer one: gone"
+     "#let d = diagram($x$)\n$a$ and #d Z" ((replace " Z" "iagram( Z"))
+     () ("$a$"))
+    ("argument becoming a longer name: gone"
+     "#let d = diagram($x$)\n$a$ and #figure(d) Z" ((replace ") Z" "ot( Z"))
+     () ("$a$"))
     ;; Imports are in every prelude, so all is compiled again.
     ("import edited: its math is drawn instead"
      "$a$ and #diagram($x$)" ((replace ": diagram" ": node"))
@@ -1366,6 +1437,8 @@ A failure shows what had been typed when other equations changed."
      "#diagram($ A -> B $, edge(\"->\"))")
     ("drawing over lines" "In $a$.\n\n@\n\nThen #diagram($b$) and $c$."
      "#cetz.canvas({\n  content((0, 0), $x$)\n})")
+    ("drawing as an argument" "In $a$.\n\n@\n\nThen #diagram($b$) and $c$."
+     "#figure(diagram($x$), caption: [$y$])")
     ("equation beside a drawing" "In #diagram($a$) @ then #diagram($b$)."
      "$norm(x)^2$"))
   "Typing cases after `typst-overlay-test--drawing-imports'.")
@@ -2240,6 +2313,17 @@ returns for it.")
 Text $x$ and #diagram($ A -> B $)."
      (2)
      (("$x$" . inline) ("#diagram($ A -> B $)" . display)))
+    ("drawing as an argument"
+     "#import \"@preview/fletcher:0.0.1\": diagram\n
+#figure(diagram($ A -> B $), caption: [From $A$])"
+     (2)
+     (("diagram($ A -> B $)" . display) ("$A$" . inline)))
+    ("own names"
+     "#import \"@preview/fletcher:0.0.1\": diagram\n
+#let fig(x) = diagram($#x -> B$)\n#let d = fig($C$)\n
+#fig($A$) and #figure(d)"
+     (2)
+     (("#fig($A$)" . display) ("d" . display)))
     ("broken equation in a drawing: it fails alone"
      "#import \"@preview/fletcher:0.0.1\": diagram\n
 Text $x$ and #diagram($nope$)."

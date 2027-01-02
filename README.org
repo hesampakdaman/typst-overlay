@@ -86,10 +86,14 @@ Drawings made with [[https://typst.app/universe/package/cetz][CeTZ]] (=canvas=) 
 
 [[file:images/drawings.gif]]
 
-A drawing is one image, so the equations in it get none of their own, and point anywhere inside it shows its source. Some drawings are not drawn:
+A drawing is one image, so the equations in it get none of their own, and point anywhere inside it shows its source. One passed to a function, as in =#figure(diagram(...), caption: [...])=, is drawn in place, with the code around it left as source.
+
+Your own names work too, if the =#let= is directly a drawing: after =#let fig(x) = canvas(...)=, =#let d = diagram(...)= or =#let dia = diagram.with(...)=, the calls =#fig(1)= and =#dia(...)= and the name =#d= are drawn.
+
+Some drawings are not drawn:
 - Those in the body of a function or loop, as for equations.
-- Those whose function does not come straight from the package, such as your own =#let fig(x) = ...=, or one imported from a file of yours that imports CeTZ.
-- Those within other code, as in =#figure(diagram(...))=; equations in them are still rendered on their own. Written in a content block, as in =#align(center)[#diagram(...)]=, they are drawn.
+- Those of functions that only contain a drawing, as in =#let fig(x) = [#canvas(...) #x]=, or that are imported from a file of yours.
+- Those elsewhere in code, as in =#{ diagram(...) }=.
 
 What to know about how they look:
 - Only the =#set= rules for math are applied, as for equations. Other rules, such as =#set text(...)=, go in =typst-overlay-extra-prelude=.
@@ -145,3 +149,5 @@ Bug reports and patches are welcome.
 
 ** License
 GPL-3.0
+
+Example texts in the images are from the Wikipedia articles [[https://en.wikipedia.org/wiki/Cauchy_sequence][Cauchy sequence]] (slightly changed) and [[https://en.wikipedia.org/wiki/Euler%27s_formula][Euler's formula]], under [[https://creativecommons.org/licenses/by-sa/4.0/][CC BY-SA 4.0]].
